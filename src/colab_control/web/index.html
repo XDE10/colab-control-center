@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <script src="/appearance.js"></script>
+  <meta name="colab-token" content="__COLAB_TOKEN__">
+  <title>Colab Control Center</title>
+  <link rel="icon" href="/favicon.svg?v=0.4.23" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <svg aria-hidden="true" class="svg-defs" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 1v4m6-4v4M9 19v4m6-4v4M1 9h4m-4 6h4m14-6h4m-4 6h4"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M7 7h.01M7 17h.01M12 7h5m-5 10h5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-log" viewBox="0 0 24 24"><path d="M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M9 8h6M9 12h6M9 16h4"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.9l.06.06-2 2-.06-.06A1.7 1.7 0 0 0 15.85 19a1.7 1.7 0 0 0-1.1 1.58V21h-3v-.42A1.7 1.7 0 0 0 10.65 19a1.7 1.7 0 0 0-1.9.34l-.06.06-2-2 .06-.06A1.7 1.7 0 0 0 7.1 15.4a1.7 1.7 0 0 0-1.58-1.1H5v-3h.52A1.7 1.7 0 0 0 7.1 10.2a1.7 1.7 0 0 0-.34-1.9L6.7 8.24l2-2 .06.06a1.7 1.7 0 0 0 1.9.34 1.7 1.7 0 0 0 1.1-1.58V5h3v.06a1.7 1.7 0 0 0 1.1 1.58 1.7 1.7 0 0 0 1.9-.34l.06-.06 2 2-.06.06a1.7 1.7 0 0 0-.34 1.9 1.7 1.7 0 0 0 1.58 1.1H21v3h-.02A1.7 1.7 0 0 0 19.4 15z" transform="translate(-1 -.5)"/></symbol>
+    <symbol id="i-restart" viewBox="0 0 24 24"><path d="M3.5 11a8.5 8.5 0 1 1 2.3 7.4M3.5 4.7V11h6.3"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M5.5 9A7 7 0 0 1 18.2 7L20 12M4 12l1.8 5A7 7 0 0 0 18.5 15"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 12 7-12 7z"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M13 5h6v6M19 5l-9 9"/><path d="M19 14v5H5V5h6"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 18v3h16v-3"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 3h4m-8 4 1 14h10l1-14M10 11v6m4-6v6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-hard-drive" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="12" rx="2"/><path d="m4 7 2-4h12l2 4M7 15h.01M11 15h7"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 2 2.6 7.4L22 12l-7.4 2.6L12 22l-2.6-7.4L2 12l7.4-2.6z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.4A8.7 8.7 0 0 1 9.6 3.5 8.8 8.8 0 1 0 20.5 14.4z"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6h.01"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  </svg>
+  <div id="app" class="app-layout">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><img src="/colab-logo.svg" alt="" width="31" height="31"></span><span class="brand-text">Colab<span>Control</span></span></div>
+      <nav id="main-nav" class="nav-items" aria-label="页面">
+        <button class="nav-item active" data-page="overview"><svg class="ico"><use href="#i-grid"/></svg><span>总览</span></button>
+        <button class="nav-item" data-page="sessions"><svg class="ico"><use href="#i-server"/></svg><span>会话</span></button>
+        <button class="nav-item" data-page="files"><svg class="ico"><use href="#i-folder"/></svg><span>文件</span></button>
+        <button class="nav-item" data-page="logs"><svg class="ico"><use href="#i-log"/></svg><span>日志</span></button>
+      </nav>
+      <div class="sidebar-bottom"><span class="sidebar-dot"></span><span id="side-status">正在连接</span><span class="side-version">v0.4.23</span></div>
+    </aside>
+    <div class="main-shell">
+      <header class="topbar">
+        <div class="top-left"><button id="mobile-menu" class="icon-button mobile-menu" aria-label="菜单"><svg class="ico"><use href="#i-grid"/></svg></button><span id="page-heading">总览</span></div>
+        <div class="top-actions">
+          <div class="session-picker" id="session-picker"><button id="session-trigger" class="session-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="session-menu"><svg class="ico muted"><use href="#i-server"/></svg><span id="session-current">暂无会话</span><svg class="ico down"><use href="#i-down"/></svg></button><div id="session-menu" class="session-menu" role="listbox" aria-label="切换会话" tabindex="-1" hidden></div></div>
+          <button id="refresh" class="icon-button" title="立即刷新" aria-label="立即刷新"><svg class="ico"><use href="#i-refresh"/></svg></button>
+          <button id="theme-toggle" class="icon-button theme-button" title="切换到浅色模式" aria-label="切换到浅色模式" aria-pressed="false"><svg class="ico"><use href="#i-sun"/></svg></button>
+          <button id="settings" class="icon-button" title="设置" aria-label="设置"><svg class="ico"><use href="#i-settings"/></svg></button>
+        </div>
+      </header>
+      <main id="main" class="main-view scroller" tabindex="-1"></main>
+    </div>
+  </div>
+  <div id="toast-region" class="toasts" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <div id="task-region" class="task-region" aria-live="polite"></div>
+  <script defer src="/i18n.js"></script>
+  <script defer src="/app.js"></script>
+</body>
+</html>

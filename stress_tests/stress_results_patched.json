@@ -1,0 +1,25 @@
+{
+  "version": "0.4.20",
+  "seed": 20261106,
+  "simulated_scenarios": 1000,
+  "scenario_counts": {
+    "lifecycle": 580,
+    "cli_failure": 50,
+    "duplicate": 90,
+    "input_reject": 70,
+    "busy_rebuild": 80,
+    "stale_vm": 90,
+    "two_clients": 40
+  },
+  "successful_simulated_creations": 880,
+  "creation_hardware": {
+    "CPU": 730,
+    "T4": 150
+  },
+  "cli_calls": 7687,
+  "elapsed_seconds": 12.786,
+  "failures": [],
+  "actual_colab_creations": 0,
+  "actual_cu_spent": 0,
+  "test_method": "Local threaded HTTP server + production ColabBackend + stateful simulated CLI runner + ephemeral SQLite usage history"
+}
