@@ -17,6 +17,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $root '.git'))) {
     if ($LASTEXITCODE -ne 0) { throw "git fetch failed; check GitHub authentication." }
     git reset --mixed origin/main
     if ($LASTEXITCODE -ne 0) { throw "git reset failed" }
+    # Keep the stricter repository ignore rules even if an older local archive has weaker rules.
+    git show origin/main:.gitignore | Set-Content -LiteralPath (Join-Path $root ".gitignore") -Encoding utf8
+    git restore --source=origin/main --worktree -- scripts/first_sync_windows.ps1
 } else {
     $url = git remote get-url origin 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $url) {
