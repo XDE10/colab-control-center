@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "colab-cli-control-center"
+version = "0.4.20"
+description = "An elegant, self-hosted, monochrome web control center for Google Colab CLI"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+keywords = ["colab", "colab-cli", "gpu", "dashboard", "google-drive"]
+
+[project.scripts]
+colab-monitor = "colab_control.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+colab_control = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
