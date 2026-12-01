@@ -11,8 +11,10 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
+import stat
 import threading
 import time
 from typing import Iterable
@@ -25,6 +27,30 @@ MAX_INTERVAL_SECONDS = 360
 
 def default_path() -> Path:
     return Path.home() / '.local' / 'share' / 'colab-cli-control-center' / 'usage-history.sqlite3'
+
+
+def _prepare_private_database(path: Path) -> None:
+    """Create or repair a private regular file before SQLite can open it."""
+    directory = path.parent
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.chmod(0o700)
+
+    try:
+        existing = path.lstat()
+    except FileNotFoundError:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+        descriptor = os.open(path, flags, 0o600)
+    else:
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError('usage history database must be a regular file')
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError('usage history database must be a regular file')
+        os.fchmod(descriptor, 0o600)
+    finally:
+        os.close(descriptor)
 
 
 def _day_parts(start: float, end: float):
@@ -57,7 +83,7 @@ def _safe_sessions(sessions: Iterable[Session] | None) -> dict[str, dict] | None
 class DailyUsageHistory:
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path is not None else default_path()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        _prepare_private_database(self.path)
         self._lock = threading.Lock()
         with self._connect() as db:
             db.executescript('''
