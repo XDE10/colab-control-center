@@ -30,7 +30,8 @@ from .fonts import font_directory, available_font, valid_font_file, install_anth
 from .models import normalize_remote_path
 from .workspace import list_local, local_path, project_root, get_snapshot, open_wsl_console, open_wsl_drive_mount, open_wsl_shell
 from .drive import OFFICIAL, CUSTOM, validate_drive_mode, root_for_mode
-from .file_ops import manage_file, delete_local, create_folder, FileConflict, entry_name, _check_remote_download_size
+from .file_ops import (manage_file, delete_local, create_folder, FileConflict, entry_name,
+                       read_local_file, save_local_stream, _check_remote_download_size)
 from .preferences import load as load_preferences, save as save_preferences
 from .background_jobs import TaskCenter
 from .usage_history import DailyUsageHistory, HistorySampler
@@ -461,15 +462,9 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                     self.json({"url": u})
                     return
                 if path == "/api/local/download":
-                    from .workspace import local_path
                     name = entry_name(params.get('name', ''))
-                    folder = local_path(params.get('directory'))
-                    target = local_path(str(folder / name))
-                    if not target.is_file() or target.is_symlink():
-                        raise ValueError('请选择可下载的 WSL 文件')
-                    if target.stat().st_size > MAX_UPLOAD_BYTES:
-                        raise ValueError('文件超过 128 MB；请通过文件管理器直接访问 WSL 文件')
-                    self._send(200, target.read_bytes(), mimetypes.guess_type(name)[0] or 'application/octet-stream', headers={
+                    content = read_local_file(params.get('directory'), name, maximum=MAX_UPLOAD_BYTES)
+                    self._send(200, content, mimetypes.guess_type(name)[0] or 'application/octet-stream', headers={
                         'Content-Disposition': _download_content_disposition(name)})
                     return
                 if path == "/api/files/download":
@@ -533,36 +528,15 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                     name = params.get('name', '')
                     if not SAFE_FILE.fullmatch(name) or name in {'.', '..'} or name.startswith('.'):
                         raise ValueError('文件名无效或隐藏文件不允许上传')
-                    directory = local_path(params.get('directory'))
-                    if not directory.is_dir():
-                        raise ValueError('请选择有效的 WSL 目标目录')
-                    target = local_path(str(directory / name), must_exist=False)
-                    if target.exists() and params.get('overwrite') != 'yes':
-                        self.json({'error':'WSL 文件已存在，未执行覆盖', 'needs_overwrite':True},409)
-                        return
-                    if target.is_symlink() or target.is_dir():
-                        raise ValueError('无法覆盖符号链接或目录')
                     n = int(self.headers.get('Content-Length','0'))
                     if n <= 0 or n > MAX_UPLOAD_BYTES:
                         raise ValueError('单文件需在 1 字节至 128 MB 之间')
-                    import uuid
-                    staging = directory / ('.colab-upload-' + uuid.uuid4().hex + '.tmp')
                     try:
-                        with staging.open('xb') as dst:
-                            remaining = n
-                            while remaining:
-                                chunk = self.rfile.read(min(65536,remaining))
-                                if not chunk: raise CliError('上传文件不完整')
-                                dst.write(chunk)
-                                remaining -= len(chunk)
-                        # Reresolve target to defend against symlink changes.
-                        target = local_path(str(directory / name), must_exist=False)
-                        if target.exists() and params.get('overwrite') != 'yes':
-                            self.json({'error':'WSL 文件已存在，未执行覆盖','needs_overwrite':True},409)
-                            return
-                        staging.replace(target)
-                    finally:
-                        staging.unlink(missing_ok=True)
+                        target = save_local_stream(params.get('directory'), name, self.rfile, n,
+                                                   overwrite=params.get('overwrite') == 'yes')
+                    except FileConflict:
+                        self.json({'error':'WSL 文件已存在，未执行覆盖', 'needs_overwrite':True},409)
+                        return
                     self.json({'ok':True,'message':'已保存到 WSL 项目目录','path':str(target)})
                     return
                 if path == "/api/files/upload":
@@ -719,40 +693,25 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         mode = data.get('mode')
                         overwrite = data.get('overwrite') is True
                         if mode == 'to-remote':
-                            src = local_path(data.get('local'))
-                            if not src.is_file():
-                                raise ValueError('请选择一个本地文件')
+                            src = Path(data.get('local', '')).expanduser()
                             directory = '/' + normalize_remote_path(data.get('remote_dir','/content'))
-                            target = validate_remote_file(directory.rstrip('/') + '/' + src.name)
-                            existing = {f.name for f in backend.ls(s.name, directory)}
-                            if src.name in existing and not overwrite:
+                            try:
+                                manage_file(backend, s.name, source='local', source_dir=str(src.parent),
+                                            name=src.name, destination='remote',
+                                            destination_dir=directory, overwrite=overwrite)
+                            except FileConflict:
                                 self.json({'error':'远程文件已存在，未执行覆盖','needs_overwrite':True},409)
                                 return
-                            backend.upload(s.name, str(src), target)
                         elif mode == 'to-local':
                             remote = validate_remote_file(data.get('remote'))
-                            dest_dir = local_path(data.get('local_dir'))
-                            if not dest_dir.is_dir():
-                                raise ValueError('请选择本地文件夹')
-                            dest = local_path(str(dest_dir / Path(remote).name),must_exist=False)
-                            if dest.exists() and not overwrite:
+                            remote_dir, remote_name = remote.rsplit('/', 1)
+                            try:
+                                manage_file(backend, s.name, source='remote', source_dir=remote_dir,
+                                            name=remote_name, destination='local',
+                                            destination_dir=data.get('local_dir'), overwrite=overwrite)
+                            except FileConflict:
                                 self.json({'error':'本地文件已存在，未执行覆盖','needs_overwrite':True},409)
                                 return
-                            # Never let a failed download overwrite an existing file.
-                            import uuid
-                            tmp = dest.with_name('.colab-transfer-' + uuid.uuid4().hex + '.tmp')
-                            try:
-                                expected_size = _check_remote_download_size(backend, s.name, remote)
-                                if shutil.disk_usage(dest_dir).free < expected_size + 32 * 1024 * 1024:
-                                    raise CliError('WSL 可用空间不足，已拒绝下载；请使用 Drive 中转')
-                                backend.download(s.name,remote,str(tmp))
-                                if not tmp.is_file():
-                                    raise CliError('文件下载未完成')
-                                if tmp.stat().st_size != expected_size:
-                                    raise CliError('下载文件大小与预检不一致，已丢弃临时文件')
-                                tmp.replace(dest)
-                            finally:
-                                tmp.unlink(missing_ok=True)
                         else:
                             raise ValueError('不支持的传输方向')
                     self.json({'ok':True,'message':'文件传输完成'})

@@ -11,12 +11,13 @@ from threading import Lock, Thread
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 import uuid
 import json
 
-from .workspace import local_path
+from .workspace import open_local_directory
 from .file_ops import entry_name
 from .backend import CliError
 
@@ -32,6 +33,35 @@ class StageError(ValueError):
     pass
 
 
+@dataclass
+class ManifestEntry:
+    path: Path
+    name: str
+    is_dir: bool
+    size: int
+    fd: int | None = None
+
+    def __iter__(self):
+        return iter((self.path, self.name, self.is_dir, self.size))
+
+    def __getitem__(self, index):
+        return (self.path, self.name, self.is_dir, self.size)[index]
+
+    def __len__(self):
+        return 4
+
+    @property
+    def source_path(self) -> str:
+        if self.fd is None:
+            raise StageError('传输源描述符已关闭；拒绝重新按路径打开')
+        return f'/proc/self/fd/{self.fd}'
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
 def rclone_binary_config() -> tuple[str, Path, str]:
     binary = shutil.which('rclone')
     config = Path.home() / '.config/colab-drive/mydrive.conf'
@@ -44,48 +74,67 @@ def rclone_binary_config() -> tuple[str, Path, str]:
     return binary, config, 'mydrive:'
 
 
-def transfer_manifest(directory: str, names: list[str]) -> list[tuple[Path, str, bool, int]]:
-    """Validate all local project paths, reject symlinks anywhere in a tree."""
+def _directory_manifest(fd: int) -> tuple[int, int]:
+    count = 0
+    bytes_total = 0
+    for base, dirs, files, base_fd in os.fwalk('.', topdown=True, follow_symlinks=False,
+                                                dir_fd=fd):
+        if len(Path(base).parts) > MAX_DEPTH:
+            raise StageError('文件夹层级超过限制')
+        if any(name.startswith('.') for name in [*dirs, *files]):
+            raise StageError('文件夹中存在隐藏文件或符号链接；请先检查源目录')
+        for name in [*dirs, *files]:
+            details = os.stat(name, dir_fd=base_fd, follow_symlinks=False)
+            if stat.S_ISLNK(details.st_mode):
+                raise StageError('文件夹中存在隐藏文件或符号链接；请先检查源目录')
+        count += len(files)
+        if count > MAX_TRANSFER_FILES:
+            raise StageError('文件数量超过 10000 个；请拆分传输')
+        for name in files:
+            details = os.stat(name, dir_fd=base_fd, follow_symlinks=False)
+            if not stat.S_ISREG(details.st_mode):
+                raise StageError('存在非普通文件')
+            bytes_total += details.st_size
+    return count, bytes_total
+
+
+def transfer_manifest(directory: str, names: list[str], *, retain: bool = False) -> list[ManifestEntry]:
+    """Validate sources through descriptors and optionally retain them for a job."""
     if not isinstance(names, list) or not (1 <= len(names) <= 100):
         raise StageError('请选择 1–100 个文件或文件夹')
-    root = local_path(directory)
-    if not root.is_dir():
-        raise StageError('来源目录不存在')
-    results: list[tuple[Path, str, bool, int]] = []
+    results: list[ManifestEntry] = []
     count = 0
-    for raw in names:
-        name = entry_name(raw)
-        candidate = root / name
-        if candidate.is_symlink():
-            raise StageError('不允许传输符号链接')
-        candidate = local_path(str(candidate))
-        if candidate.is_file():
-            results.append((candidate, name, False, candidate.stat().st_size))
-            count += 1
-        elif candidate.is_dir():
-            bytes_total = 0
-            for base, dirs, files in os.walk(candidate, followlinks=False):
-                pbase = Path(base)
-                if len(pbase.relative_to(candidate).parts) > MAX_DEPTH:
-                    raise StageError('文件夹层级超过限制')
-                if any(p.startswith('.') or (pbase / p).is_symlink() for p in [*dirs, *files]):
-                    raise StageError('文件夹中存在隐藏文件或符号链接；请先检查源目录')
-                count += len(files)
-                if count > MAX_TRANSFER_FILES:
-                    raise StageError('文件数量超过 10000 个；请拆分传输')
-                for f in files:
-                    fp = pbase / f
-                    if not fp.is_file():
-                        raise StageError('存在非普通文件')
-                    bytes_total += fp.stat().st_size
-            results.append((candidate, name, True, bytes_total))
-        else:
-            raise StageError(f'文件不存在：{name}')
-        if count > MAX_TRANSFER_FILES:
-            raise StageError('文件数量超过限制')
-    if len({r[1] for r in results}) != len(results):
-        raise StageError('不能重复选择同名文件')
-    return results
+    try:
+        with open_local_directory(directory) as root:
+            for raw in names:
+                name = entry_name(raw)
+                fd, details = root.open_entry(name)
+                keep = False
+                try:
+                    candidate = root.path / name
+                    if stat.S_ISREG(details.st_mode):
+                        item_count, bytes_total, is_dir = 1, details.st_size, False
+                    elif stat.S_ISDIR(details.st_mode):
+                        item_count, bytes_total = _directory_manifest(fd)
+                        is_dir = True
+                    else:
+                        raise StageError(f'文件不存在：{name}')
+                    count += item_count
+                    if count > MAX_TRANSFER_FILES:
+                        raise StageError('文件数量超过限制')
+                    results.append(ManifestEntry(candidate, name, is_dir, bytes_total,
+                                                 fd if retain else None))
+                    keep = retain
+                finally:
+                    if not keep:
+                        os.close(fd)
+        if len({item.name for item in results}) != len(results):
+            raise StageError('不能重复选择同名文件')
+        return results
+    except Exception:
+        for item in results:
+            item.close()
+        raise
 
 
 def stage_destination(job_id: str, name: str) -> str:
@@ -218,36 +267,47 @@ class TransferManager:
             if self.get_session:
                 self.get_session(session, endpoint)
         binary, config, remote = self.rclone or rclone_binary_config()
-        manifest = transfer_manifest(directory, names)
-        # Preflight conflicts before spending minutes uploading gigabytes.
-        # The cloud-copy script independently rechecks destinations for TOCTOU.
-        if mode == 'drive_and_colab':
-            if not hasattr(self.backend, 'ls'):
-                raise StageError('无法检查 Colab 目标目录；已拒绝启动可能冲突的大文件中转')
-            found = {item.name for item in self.backend.ls(session, dest_dir)}
-            collisions = [name for _,name,_,_ in manifest if name in found]
-            if collisions:
-                raise StageError('Colab 目标已存在同名文件或文件夹：' + ', '.join(collisions[:3]) + '；请先改名或选其他目录')
-        jid = job_id or uuid.uuid4().hex
-        if not re.fullmatch(r'[a-f0-9]{32}', jid): raise StageError('任务号无效')
-        with self.lock:
-            if sum(j.state in {'queued','running'} for j in self.jobs.values()) >= 2:
-                raise StageError('最多同时上传两个任务；请等待当前任务完成')
-            if jid in self.jobs and (not job_id or self.jobs[jid].state != 'failed'): raise StageError('任务已存在')
-            if len(self.jobs) > 100:
-                for key, job in list(self.jobs.items()):
-                    if job.state in {'done','failed'}:
-                        self.jobs.pop(key, None); self.specs.pop(key,None)
-                        (self.state_dir/(key+'.json')).unlink(missing_ok=True)
-            job = Job(jid, title='上传 Drive', total_bytes=sum(r[3] for r in manifest), count=len(manifest),
-                      created_at=time.time(), staged_root=STAGE_ROOT+'/'+jid, session=session)
-            self.jobs[jid] = job
-            self.specs[jid] = {'directory':directory,'names':names,'mode':mode, 'session':session,'endpoint':endpoint,'dest_dir':dest_dir}
-        self._persist(jid)
-        def task():
-            self._run(jid, manifest, binary, config, remote, mode, session, endpoint, dest_dir)
-        Thread(target=task, name=f'colab-transfer-{jid[:8]}', daemon=True).start()
-        return asdict(job)
+        manifest = transfer_manifest(directory, names, retain=True)
+        handed_off = False
+        try:
+            # Preflight conflicts before spending minutes uploading gigabytes.
+            # The cloud-copy script independently rechecks destinations for TOCTOU.
+            if mode == 'drive_and_colab':
+                if not hasattr(self.backend, 'ls'):
+                    raise StageError('无法检查 Colab 目标目录；已拒绝启动可能冲突的大文件中转')
+                found = {item.name for item in self.backend.ls(session, dest_dir)}
+                collisions = [name for _,name,_,_ in manifest if name in found]
+                if collisions:
+                    raise StageError('Colab 目标已存在同名文件或文件夹：' + ', '.join(collisions[:3]) + '；请先改名或选其他目录')
+            jid = job_id or uuid.uuid4().hex
+            if not re.fullmatch(r'[a-f0-9]{32}', jid): raise StageError('任务号无效')
+            with self.lock:
+                if sum(j.state in {'queued','running'} for j in self.jobs.values()) >= 2:
+                    raise StageError('最多同时上传两个任务；请等待当前任务完成')
+                if jid in self.jobs and (not job_id or self.jobs[jid].state != 'failed'): raise StageError('任务已存在')
+                if len(self.jobs) > 100:
+                    for key, job in list(self.jobs.items()):
+                        if job.state in {'done','failed'}:
+                            self.jobs.pop(key, None); self.specs.pop(key,None)
+                            (self.state_dir/(key+'.json')).unlink(missing_ok=True)
+                job = Job(jid, title='上传 Drive', total_bytes=sum(r[3] for r in manifest), count=len(manifest),
+                          created_at=time.time(), staged_root=STAGE_ROOT+'/'+jid, session=session)
+                self.jobs[jid] = job
+                self.specs[jid] = {'directory':directory,'names':names,'mode':mode, 'session':session,'endpoint':endpoint,'dest_dir':dest_dir}
+            self._persist(jid)
+            def task():
+                try:
+                    self._run(jid, manifest, binary, config, remote, mode, session, endpoint, dest_dir)
+                finally:
+                    for item in manifest:
+                        item.close()
+            Thread(target=task, name=f'colab-transfer-{jid[:8]}', daemon=True).start()
+            handed_off = True
+            return asdict(job)
+        finally:
+            if not handed_off:
+                for item in manifest:
+                    item.close()
 
     def retry(self, jid):
         with self.lock:
@@ -260,13 +320,17 @@ class TransferManager:
         completed = 0
         try:
             self._update(jid,state='running',message='直接从 WSL 上传到 Google Drive')
-            for i,(path,name,is_dir,size) in enumerate(manifest):
+            for i,item in enumerate(manifest):
+                path, name, is_dir, size = item
                 self._update(jid,current=name)
                 remote_path=stage_destination(jid,name)
-                args=[binary,'--config',str(config),'copyto',str(path),remote+remote_path,
-                      '--stats=1s','--stats-one-line','--log-level=INFO','--checkers=2','--transfers=2']
+                args=[binary,'--config',str(config),'copyto',item.source_path,remote+remote_path,
+                      '--copy-links=false','--stats=1s','--stats-one-line','--log-level=INFO',
+                      '--checkers=2','--transfers=2']
                 # rclone handles per-file retries; retrying the job skips identical files.
-                process=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,bufsize=1)
+                descriptor_args = {'pass_fds': (item.fd,)} if item.fd is not None else {}
+                process=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,
+                                         text=True,bufsize=1,**descriptor_args)
                 try:
                     for line in process.stderr:
                         m=re.search(r'\b(\d{1,3})%\b',line)

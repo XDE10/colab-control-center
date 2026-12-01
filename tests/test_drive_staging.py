@@ -61,7 +61,7 @@ def test_size_threshold_and_relative_staging(local_projects):
 
 
 class FakeProcess:
-    def __init__(self, args, stdout=None, stderr=None, text=None, bufsize=None, stdin=None):
+    def __init__(self, args, stdout=None, stderr=None, text=None, bufsize=None, stdin=None, **kwargs):
         self.args=args
         self.stderr=io.StringIO('Transferred: 1 MiB / 1 MiB, 100%, 0 B/s\n') if text else io.BytesIO()
         self.stdin=io.BytesIO() if stdin is not None else None
@@ -75,20 +75,28 @@ def test_job_upload_to_drive_without_local_temp(local_projects,monkeypatch,tmp_p
     (local_projects/'demo.txt').write_text('content')
     observed=[]
     def fake_popen(args,**kwargs):
-        observed.append(args)
+        observed.append((args, kwargs))
         return FakeProcess(args,**kwargs)
     monkeypatch.setattr(tj.subprocess,'Popen',fake_popen)
     mgr=tj.TransferManager(SimpleNamespace(),rclone=('rclone',Path('/mock/config'),'mydrive:'),state_dir=tmp_path/'state')
-    manifest=tj.transfer_manifest(str(local_projects),['demo.txt'])
+    manifest=tj.transfer_manifest(str(local_projects),['demo.txt'], retain=True)
     jid='f'*32
     mgr.jobs[jid]=tj.Job(jid,total_bytes=7,count=1,created_at=1)
     mgr.specs[jid]={'directory':str(local_projects),'names':['demo.txt'],'mode':'drive','session':'','endpoint':'','dest_dir':'/content'}
-    mgr._run(jid,manifest,'rclone',Path('/mock/config'),'mydrive:','drive','','','/content')
+    try:
+        mgr._run(jid,manifest,'rclone',Path('/mock/config'),'mydrive:','drive','','','/content')
+    finally:
+        for item in manifest:
+            item.close()
     job=mgr.snapshot(jid)
     assert job['state']=='done' and job['percent']==100
-    assert observed[0][3]=='copyto'
-    assert observed[0][5]=='mydrive:ColabControl/transfers/'+jid+'/demo.txt'
-    assert all('--delete' not in a for a in observed[0])
+    command, options = observed[0]
+    assert command[3]=='copyto'
+    assert command[4].startswith('/proc/self/fd/')
+    assert command[5]=='mydrive:ColabControl/transfers/'+jid+'/demo.txt'
+    assert options['pass_fds']
+    assert '--copy-links=false' in command
+    assert all('--delete' not in a for a in command)
     restored=tj.TransferManager(SimpleNamespace(),rclone=('rclone',Path('/mock/config'),'mydrive:'),state_dir=tmp_path/'state')
     assert restored.snapshot(jid)['state']=='done'
 

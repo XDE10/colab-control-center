@@ -5,10 +5,12 @@ configuration are intentionally never accessible from the UI.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import shutil
 import shlex
@@ -21,6 +23,12 @@ def project_root() -> Path:
 
 
 def local_path(raw: str | None, *, must_exist: bool = True) -> Path:
+    """Return a display path after a best-effort confinement check.
+
+    Code that reads or mutates the path after this function returns must use
+    ``open_local_directory`` or ``open_local_file`` so an ancestor rename
+    cannot invalidate the check.
+    """
     root = project_root()
     p = Path(raw or str(root)).expanduser().resolve(strict=False)
     if p != root and root not in p.parents:
@@ -32,21 +40,159 @@ def local_path(raw: str | None, *, must_exist: bool = True) -> Path:
     return p
 
 
+_DIRECTORY_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+_FILE_OPEN_FLAGS = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+
+
+def _anchored_parts(raw: str | os.PathLike[str] | None) -> tuple[Path, Path, tuple[str, ...]]:
+    """Normalize lexically; descriptor traversal below enforces the boundary."""
+    root = project_root()
+    requested = Path(raw or root).expanduser()
+    if not requested.is_absolute():
+        requested = Path.cwd() / requested
+    requested = Path(os.path.abspath(requested))
+    try:
+        relative = requested.relative_to(root)
+    except ValueError as exc:
+        raise ValueError('只能访问 WSL ~/projects 下的文件') from exc
+    if any(part.startswith('.') for part in relative.parts):
+        raise ValueError('为保护配置和凭据，不允许从网页访问隐藏路径')
+    return root, requested, relative.parts
+
+
+@dataclass
+class LocalDirectory:
+    """An opened project directory whose ancestry can no longer be redirected."""
+
+    path: Path
+    fd: int
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+    def __enter__(self) -> LocalDirectory:
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.close()
+
+    def stat(self, name: str) -> os.stat_result | None:
+        try:
+            return os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+
+    def open_file(self, name: str) -> LocalFile:
+        _safe_component(name)
+        try:
+            fd = os.open(name, _FILE_OPEN_FLAGS, dir_fd=self.fd)
+        except (FileNotFoundError, NotADirectoryError, OSError) as exc:
+            raise ValueError('本地文件不存在或路径包含符号链接') from exc
+        details = os.fstat(fd)
+        if not stat.S_ISREG(details.st_mode):
+            os.close(fd)
+            raise ValueError('请选择普通文件')
+        return LocalFile(self.path / name, fd, details)
+
+    def open_entry(self, name: str) -> tuple[int, os.stat_result]:
+        """Open a regular file or directory without following the final entry."""
+        _safe_component(name)
+        try:
+            fd = os.open(name, _FILE_OPEN_FLAGS, dir_fd=self.fd)
+        except (FileNotFoundError, NotADirectoryError, OSError) as exc:
+            raise ValueError('本地路径不存在或包含符号链接') from exc
+        details = os.fstat(fd)
+        if not (stat.S_ISREG(details.st_mode) or stat.S_ISDIR(details.st_mode)):
+            os.close(fd)
+            raise ValueError('只允许普通文件或文件夹')
+        return fd, details
+
+
+@dataclass
+class LocalFile:
+    """A stable reference to one opened regular file."""
+
+    path: Path
+    fd: int
+    stat: os.stat_result
+
+    @property
+    def descriptor_path(self) -> str:
+        return f'/proc/self/fd/{self.fd}'
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+    def __enter__(self) -> LocalFile:
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.close()
+
+
+def _safe_component(name: object) -> str:
+    if (not isinstance(name, str) or not name or '/' in name or '\\' in name
+            or '\x00' in name or name in {'.', '..'} or name.startswith('.')):
+        raise ValueError('文件名无效或不允许操作隐藏文件')
+    return name
+
+
+def open_local_directory(raw: str | os.PathLike[str] | None) -> LocalDirectory:
+    """Open every component beneath the project root without following links."""
+    root, requested, parts = _anchored_parts(raw)
+    try:
+        current = os.open(root, _DIRECTORY_OPEN_FLAGS)
+    except OSError as exc:
+        raise ValueError('WSL 项目根目录不可用或包含符号链接') from exc
+    try:
+        for part in parts:
+            next_fd = os.open(part, _DIRECTORY_OPEN_FLAGS, dir_fd=current)
+            os.close(current)
+            current = next_fd
+    except OSError as exc:
+        os.close(current)
+        raise ValueError('本地目录不存在或路径包含符号链接') from exc
+    return LocalDirectory(requested, current)
+
+
+def open_local_file(raw: str | os.PathLike[str]) -> tuple[LocalDirectory, LocalFile]:
+    """Open a project file and retain both its parent and file descriptors."""
+    _, requested, parts = _anchored_parts(raw)
+    if not parts:
+        raise ValueError('请选择普通文件')
+    directory = open_local_directory(requested.parent)
+    try:
+        file = directory.open_file(parts[-1])
+    except Exception:
+        directory.close()
+        raise
+    return directory, file
+
+
 def list_local(raw: str | None = None) -> dict:
-    p = local_path(raw)
-    if not p.is_dir():
-        raise ValueError('请选择文件夹')
-    records = []
-    for child in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
-        if child.name.startswith('.') or child.is_symlink():
-            continue
-        if not (child.is_file() or child.is_dir()):
-            continue
-        records.append({'name': child.name, 'is_dir': child.is_dir(),
-                        'size': child.stat().st_size if child.is_file() else None})
-        if len(records) >= 500:
-            break
-    return {'root': str(project_root()), 'path': str(p), 'files': records}
+    with open_local_directory(raw) as directory:
+        entries = []
+        for name in os.listdir(directory.fd):
+            if name.startswith('.'):
+                continue
+            try:
+                details = os.stat(name, dir_fd=directory.fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not (stat.S_ISREG(details.st_mode) or stat.S_ISDIR(details.st_mode)):
+                continue
+            entries.append((name, details))
+        entries.sort(key=lambda item: (not stat.S_ISDIR(item[1].st_mode), item[0].lower()))
+        records = [
+            {'name': name, 'is_dir': stat.S_ISDIR(details.st_mode),
+             'size': details.st_size if stat.S_ISREG(details.st_mode) else None}
+            for name, details in entries[:500]
+        ]
+        return {'root': str(project_root()), 'path': str(directory.path), 'files': records}
 
 
 def snapshot_dir(session_name: str) -> Path:
