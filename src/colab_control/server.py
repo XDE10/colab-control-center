@@ -36,6 +36,7 @@ from .background_jobs import TaskCenter
 from .usage_history import DailyUsageHistory, HistorySampler
 from .history_backup import HistoryBackup
 from .session_origins import SessionOrigins
+from .monitor_gate import MonitorReadDeferred, MonitorReadGate
 from .transfer_jobs import TransferManager, transfer_manifest, rclone_binary_config, stream_to_drive, MAX_STREAM_BYTES, stage_destination
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -81,6 +82,7 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
             lock.release()
     monitor_bootstrapped: set[tuple[str, str]] = set()
     monitor_starting: set[tuple[str, str]] = set()
+    monitor_reads = MonitorReadGate()
     def check_transfer_identity(name: str, endpoint: str):
         active = next((s for s in backend.sessions() if s.name == name and s.manageable), None)
         if not active or not endpoint or active.endpoint != endpoint:
@@ -361,17 +363,27 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                     import time
                     # Reading this file does NOT interrupt a busy notebook kernel.
                     try:
-                        sample, timestamp = backend.monitor_read(s.name)
-                        monitor_bootstrapped.add(key)
+                        with monitor_reads.attempt(key):
+                            sample, timestamp = backend.monitor_read(s.name)
+                        with mutex:
+                            monitor_bootstrapped.add(key)
                         self._session(s.name, s.endpoint)
                         self.json({'metrics':asdict(sample), 'session':s.name,
                                    'endpoint':s.endpoint, 'sampled_at':timestamp,
                                    'source':'background'})
                         return
-                    except (CliError, OSError, ValueError, json.JSONDecodeError):
-                        pass
+                    except MonitorReadDeferred as exc:
+                        self.json({'skipped':True, 'reason':str(exc)})
+                        return
+                    except (CliError, OSError, ValueError, json.JSONDecodeError) as exc:
+                        monitor_error = str(exc)[:160]
                     # Bootstrap only from an idle kernel, once per VM. Never
                     # launch a second probe in a running training kernel.
+                    with mutex:
+                        already_bootstrapped = key in monitor_bootstrapped
+                    if already_bootstrapped:
+                        self.json({'skipped':True, 'reason':'监控采样暂时无效：' + monitor_error})
+                        return
                     status = backend.status(s.name)
                     if status and status.status.upper().startswith('BUSY'):
                         self.json({'skipped':True,'reason':'训练任务运行中；需要在空闲时初始化 GPU 监控'})
@@ -405,7 +417,8 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         return
                     from .monitor_gate import validate_monitor_sample
                     try:
-                        metrics, stamp = backend.monitor_read(s.name)
+                        with monitor_reads.attempt((s.name, s.endpoint)):
+                            metrics, stamp = backend.monitor_read(s.name)
                         validate_monitor_sample(metrics, stamp, s.hardware)
                         self._session(s.name, s.endpoint)
                         self.json({'ready': True, 'sampled_at': stamp, 'source': 'agent'})
