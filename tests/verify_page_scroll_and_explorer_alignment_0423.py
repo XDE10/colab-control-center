@@ -1,6 +1,6 @@
 """Offline Chromium regression: desktop main-page scroll and two file-pane alignment."""
 from pathlib import Path
-import re,base64,json
+import os,re,base64,json
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 web=root/'src/colab_control/web'
@@ -11,7 +11,7 @@ markup=re.sub(r'<link[^>]+href="/app.css"[^>]*>', '', markup)
 mock=(root/'tests/render_release_048.py').read_text().split("mock=r'''",1)[1].split("'''",1)[0]
 mock=mock.replace("version:'0.4.8'", "version:'0.4.23'")
 with sync_playwright() as p:
- browser=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox','--disable-web-security'])
+ browser=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_EXECUTABLE','/usr/bin/chromium'),args=['--no-sandbox','--disable-web-security'])
  page=browser.new_page(viewport={'width':1380,'height':640},device_scale_factor=1)
  errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
  page.set_content(markup,wait_until='domcontentloaded')

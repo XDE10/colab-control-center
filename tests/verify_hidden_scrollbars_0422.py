@@ -5,6 +5,7 @@ never connects to a real Colab account. Run: python tests/verify_hidden_scrollba
 """
 from pathlib import Path
 import base64
+import os
 import re
 from playwright.sync_api import sync_playwright
 
@@ -22,7 +23,7 @@ mock=mock.replace("else if(p==='/api/monitor/health')", r'''else if(p==='/api/hi
   } else if(p==='/api/monitor/health')''')
 
 with sync_playwright() as p:
-    browser=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox','--disable-web-security'])
+    browser=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_EXECUTABLE','/usr/bin/chromium'),args=['--no-sandbox','--disable-web-security'])
     page=browser.new_page(viewport={'width':600,'height':470},device_scale_factor=1)
     errors=[]
     page.on('pageerror',lambda e:errors.append(str(e)))
