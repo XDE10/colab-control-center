@@ -1,5 +1,6 @@
 """Reproductions of the external independent review's P0/P1 defects."""
 import json
+import os
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -9,11 +10,13 @@ from urllib.request import Request, urlopen
 
 import pytest
 from colab_control.backend import CliError
+from colab_control import file_ops
 from colab_control.file_ops import _remote_code, manage_file, MAX_LOCAL_RELAY_BYTES
 from colab_control.models import Session, Usage
 from colab_control.server import build_handler
 from colab_control import workspace
 from colab_control.transfer_jobs import TransferManager, StageError
+from colab_control import transfer_jobs
 
 
 def test_remote_overwrite_emits_real_overwrite_and_atomic_replace():
@@ -93,6 +96,76 @@ def test_cross_environment_cut_validates_digest_before_removal(projects):
                 destination='local',destination_dir=str(projects/'alpha'),move=True)
     assert (projects/'alpha'/'existing.pt').read_bytes()==b'hello'
     assert backend.remove_calls == ['/content/existing.pt']
+
+
+def test_ancestor_swaps_stay_confined_for_local_mutations(projects, tmp_path, monkeypatch):
+    source = projects/'alpha'
+    (source/'copy.txt').write_text('copy')
+    (source/'move.txt').write_text('move')
+    operation_dirs = {}
+    outside = tmp_path/'outside'; outside.mkdir()
+    for name in ('copy-dest', 'move-dest', 'delete-dir', 'mkdir-dir', 'download-dest'):
+        original = projects/name; original.mkdir()
+        external = outside/name; external.mkdir()
+        operation_dirs[name] = (original, projects/(name+'-held'), external)
+    (operation_dirs['copy-dest'][2]/'copy.txt').write_text('outside-copy')
+    (operation_dirs['move-dest'][2]/'move.txt').write_text('outside-move')
+    (operation_dirs['delete-dir'][0]/'victim.txt').write_text('inside-delete')
+    (operation_dirs['delete-dir'][2]/'victim.txt').write_text('outside-delete')
+    (operation_dirs['download-dest'][2]/'existing.pt').write_text('outside-download')
+
+    real_open = file_ops.open_local_directory
+    def swap_after_open(raw):
+        anchored = real_open(raw)
+        path = Path(raw)
+        selected = operation_dirs.get(path.name)
+        if selected and path.exists() and not path.is_symlink():
+            original, held, external = selected
+            original.rename(held)
+            original.symlink_to(external, target_is_directory=True)
+        return anchored
+    monkeypatch.setattr(file_ops, 'open_local_directory', swap_after_open)
+
+    backend = RemoteBackend(size=5)
+    manage_file(backend, None, source='local', source_dir=str(source), name='copy.txt',
+                destination='local', destination_dir=str(operation_dirs['copy-dest'][0]))
+    manage_file(backend, None, source='local', source_dir=str(source), name='move.txt',
+                destination='local', destination_dir=str(operation_dirs['move-dest'][0]), move=True)
+    file_ops.delete_local('victim.txt', str(operation_dirs['delete-dir'][0]))
+    file_ops.create_folder(backend, None, 'local', str(operation_dirs['mkdir-dir'][0]), 'created')
+    manage_file(backend, 's', source='remote', source_dir='/content', name='existing.pt',
+                destination='local', destination_dir=str(operation_dirs['download-dest'][0]))
+
+    assert (operation_dirs['copy-dest'][1]/'copy.txt').read_text() == 'copy'
+    assert (operation_dirs['copy-dest'][2]/'copy.txt').read_text() == 'outside-copy'
+    assert (operation_dirs['move-dest'][1]/'move.txt').read_text() == 'move'
+    assert (operation_dirs['move-dest'][2]/'move.txt').read_text() == 'outside-move'
+    assert not (source/'move.txt').exists()
+    assert not (operation_dirs['delete-dir'][1]/'victim.txt').exists()
+    assert (operation_dirs['delete-dir'][2]/'victim.txt').read_text() == 'outside-delete'
+    assert (operation_dirs['mkdir-dir'][1]/'created').is_dir()
+    assert not (operation_dirs['mkdir-dir'][2]/'created').exists()
+    assert (operation_dirs['download-dest'][1]/'existing.pt').read_bytes() == b'hello'
+    assert (operation_dirs['download-dest'][2]/'existing.pt').read_text() == 'outside-download'
+
+
+def test_background_manifest_retains_original_inode_after_ancestor_swap(projects, tmp_path):
+    selected = projects/'staging'; selected.mkdir()
+    original = selected/'model.bin'; original.write_bytes(b'approved-model')
+    manifest = transfer_jobs.transfer_manifest(str(selected), ['model.bin'], retain=True)
+    held = projects/'staging-held'
+    outside = tmp_path/'outside-staging'; outside.mkdir()
+    (outside/'model.bin').write_bytes(b'private-data')
+    selected.rename(held)
+    selected.symlink_to(outside, target_is_directory=True)
+    try:
+        item = manifest[0]
+        assert item.fd is not None
+        assert item.source_path == f'/proc/self/fd/{item.fd}'
+        assert os.pread(item.fd, 100, 0) == b'approved-model'
+    finally:
+        for item in manifest:
+            item.close()
 
 
 def test_drive_staging_early_conflict_before_rclone(tmp_path,projects):
