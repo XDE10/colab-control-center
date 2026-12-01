@@ -1,4 +1,4 @@
-# Colab Control Center
+# Colab Control Center / Colab 控制中心
 
 [简体中文](#colab-控制中心) · [English](#colab-control-center)
 
