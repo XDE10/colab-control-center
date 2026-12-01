@@ -4,7 +4,9 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from colab_control.backend import DemoBackend
-from colab_control.server import build_handler, validate_session_name, validate_remote_file
+from colab_control.file_ops import entry_name
+from colab_control.server import (build_handler, _download_content_disposition,
+                                  validate_session_name, validate_remote_file)
 import pytest
 
 
@@ -15,6 +17,27 @@ def test_validate_paths_and_names():
         with pytest.raises(ValueError): validate_remote_file(x)
     for x in ('a/b', '', '中文 空格', '../anything'):
         with pytest.raises(ValueError): validate_session_name(x)
+
+
+def test_download_names_reject_header_metacharacters():
+    unsafe = [f'report{chr(codepoint)}.txt' for codepoint in (
+        *range(32), *range(127, 160)
+    )] + ['report".txt', 'report;.txt']
+    for name in unsafe:
+        with pytest.raises(ValueError):
+            entry_name(name)
+        with pytest.raises(ValueError):
+            validate_remote_file('/content/' + name)
+
+
+def test_download_header_encodes_name_and_allowlists_fallback():
+    header = _download_content_disposition('模型 final.pt')
+    assert header == ('attachment; filename="download.pt"; '
+                      "filename*=UTF-8''%E6%A8%A1%E5%9E%8B%20final.pt")
+    injected = _download_content_disposition('report\r\nX-Injected: yes.txt')
+    assert '\r' not in injected and '\n' not in injected
+    assert 'filename="download.txt"' in injected
+    assert '%0D%0A' in injected
 
 
 @pytest.fixture
@@ -31,7 +54,8 @@ def server_url():
 
 
 def get(url):
-    with urllib.request.urlopen(url,timeout=3) as r: return r.status, r.read(), r.headers
+    request = urllib.request.Request(url, headers={'X-Colab-Token': 'secret'})
+    with urllib.request.urlopen(request,timeout=3) as r: return r.status, r.read(), r.headers
 
 
 def test_web_serves_existing_assets(server_url):
@@ -69,6 +93,16 @@ def test_web_blocks_wrong_host(server_url):
     assert err.value.code==403
 
 
+def test_web_api_reads_require_process_token(server_url):
+    for headers in ({}, {'X-Colab-Token': 'wrong'}):
+        req=urllib.request.Request(server_url+'/api/overview',headers=headers)
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req,timeout=3)
+        assert err.value.code==403
+    status,body,_=get(server_url+'/api/overview')
+    assert status==200 and json.loads(body)['sessions']
+
+
 def test_web_demo_blocks_writes(server_url):
     req=urllib.request.Request(server_url+'/api/sessions/stop', method='POST',
          headers={'X-Colab-Token':'secret','Content-Type':'application/json'},
@@ -85,6 +119,51 @@ def test_web_csrf(server_url):
     with pytest.raises(urllib.error.HTTPError) as err:
         urllib.request.urlopen(req,timeout=3)
     assert err.value.code==403
+
+
+def test_metrics_get_is_read_only_and_bootstrap_is_authenticated():
+    from colab_control.backend import CliError
+    class MissingMonitorBackend(DemoBackend):
+        def __init__(self):
+            super().__init__()
+            self.calls=[]
+        def sessions(self):
+            self.calls.append('sessions')
+            return super().sessions()
+        def monitor_read(self, name):
+            self.calls.append('monitor_read')
+            raise CliError('missing')
+        def monitor_start(self, name):
+            self.calls.append('monitor_start')
+
+    backend=MissingMonitorBackend()
+    server=ThreadingHTTPServer(('127.0.0.1',0),build_handler(backend,'secret',demo=False))
+    runner=threading.Thread(target=server.serve_forever,daemon=True);runner.start()
+    root=f'http://127.0.0.1:{server.server_port}'
+    try:
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(root+'/api/metrics?session=training&endpoint=demo-endpoint',timeout=3)
+        assert err.value.code==403 and backend.calls==[]
+        _,body,_=get(root+'/api/metrics?session=training&endpoint=demo-endpoint')
+        assert json.loads(body)['needs_bootstrap'] is True
+        assert 'monitor_start' not in backend.calls
+        start=urllib.request.Request(root+'/api/monitor/start',method='POST',
+            data=b'{"session":"training","endpoint":"demo-endpoint"}',
+            headers={'X-Colab-Token':'secret','Content-Type':'application/json'})
+        with urllib.request.urlopen(start,timeout=3) as response:
+            assert json.load(response)['skipped'] is True
+        assert backend.calls[-1]=='monitor_start'
+    finally:
+        server.shutdown();runner.join(timeout=2);server.server_close()
+
+
+def test_browser_authenticates_api_reads_and_downloads(server_url):
+    _,app,_=get(server_url+'/app.js')
+    source=app.decode('utf-8')
+    assert "const authenticatedHeaders = (headers = {}) => ({...headers, 'X-Colab-Token': csrf});" in source
+    assert "if (opts.method === 'POST')" not in source
+    assert source.count('headers:authenticatedHeaders()') == 2
+    assert "api('/api/monitor/start', {method:'POST'" in source
 
 
 def test_web_includes_appearance_and_translations(server_url):

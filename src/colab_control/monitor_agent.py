@@ -7,6 +7,7 @@ never touches Google Drive, and runs until the VM is terminated. The UI reads JS
 from __future__ import annotations
 
 AGENT_FILE = '/content/.colab-control/metrics.json'
+AGENT_MAX_BYTES = 16 * 1024
 AGENT_CODE = r'''
 import fcntl
 import json

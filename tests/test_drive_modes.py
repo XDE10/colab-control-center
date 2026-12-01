@@ -79,7 +79,8 @@ def demo_server():
 
 def test_drive_modes_in_http_api(demo_server):
     def get(path):
-        with urllib.request.urlopen(demo_server+path,timeout=3) as response:
+        request=urllib.request.Request(demo_server+path,headers={'X-Colab-Token':'token'})
+        with urllib.request.urlopen(request,timeout=3) as response:
             return json.load(response)
     bootstrap=get('/api/bootstrap')
     assert bootstrap['drive_modes']==['official','custom']

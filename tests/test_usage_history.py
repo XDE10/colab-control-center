@@ -2,8 +2,9 @@
 from datetime import datetime, timezone
 import json
 import os
+import stat
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import threading
@@ -21,6 +22,38 @@ def at(day, hour, minute, second=0):
 
 def session(name='alpha', instance='VM-1', gpu='G4'):
     return Session(name,instance,gpu,'High-RAM','GPU','IDLE')
+
+
+def test_history_storage_is_private_under_permissive_umask(tmp_path):
+    directory=tmp_path/'state'
+    previous=os.umask(0)
+    try:
+        store=DailyUsageHistory(directory/'history.sqlite3')
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(directory.stat().st_mode)==0o700
+    assert stat.S_IMODE(store.path.stat().st_mode)==0o600
+    assert store.record(sampled_at=at('2026-11-06',10,0),usage=Usage(10),sessions=[])
+    assert store.report()['days'][0]['last_balance']==10
+
+
+def test_history_repairs_existing_permissions(tmp_path):
+    directory=tmp_path/'state';directory.mkdir();directory.chmod(0o755)
+    database=directory/'history.sqlite3';database.touch();database.chmod(0o644)
+    DailyUsageHistory(database)
+    assert stat.S_IMODE(directory.stat().st_mode)==0o700
+    assert stat.S_IMODE(database.stat().st_mode)==0o600
+
+
+@pytest.mark.parametrize('kind',['symlink','directory'])
+def test_history_rejects_non_regular_database_paths(tmp_path,kind):
+    database=tmp_path/'history.sqlite3'
+    if kind=='symlink':
+        target=tmp_path/'other.sqlite3';target.touch();database.symlink_to(target)
+    else:
+        database.mkdir()
+    with pytest.raises(ValueError,match='regular file'):
+        DailyUsageHistory(database)
 
 
 def test_daily_sessions_and_consumption_without_rates(tmp_path,monkeypatch):
@@ -100,7 +133,9 @@ def test_history_api_reads_without_new_live_cli_calls(tmp_path,monkeypatch):
     srv=ThreadingHTTPServer(('127.0.0.1',0),build_handler(ForbiddenBackend(),'csrf',history=store))
     thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
     try:
-        with urlopen(f'http://127.0.0.1:{srv.server_port}/api/history?days=30',timeout=2) as r:
+        request=Request(f'http://127.0.0.1:{srv.server_port}/api/history?days=30',
+                        headers={'X-Colab-Token':'csrf'})
+        with urlopen(request,timeout=2) as r:
             x=json.load(r)
         assert x['days'][0]['date']=='2026-11-06' and x['sample_interval_seconds']==120
     finally:
