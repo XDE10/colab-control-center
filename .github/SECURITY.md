@@ -2,9 +2,9 @@
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities using GitHub's **Report a vulnerability** option on this repository's Security tab. This sends the report privately to the maintainers. Do not disclose exploitable details in a public issue or discussion.
+If the repository's Security tab offers GitHub's **Report a vulnerability** option, use it to send the report privately to the maintainers. Otherwise, contact a repository maintainer privately through GitHub. Do not disclose exploitable details in a public issue or discussion.
 
-If private reporting is unavailable, contact a repository maintainer privately through GitHub and include the affected version, impact, and steps to reproduce. Do not include credentials, access tokens, or real user data.
+Include the affected version, impact, and steps to reproduce. Do not include credentials, access tokens, or real user data.
 
 ## Scope and response
 
