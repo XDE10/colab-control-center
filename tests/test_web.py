@@ -7,6 +7,7 @@ from colab_control.backend import DemoBackend
 from colab_control.file_ops import entry_name
 from colab_control.server import (build_handler, _download_content_disposition,
                                   validate_session_name, validate_remote_file)
+from auth_helpers import auth_headers, pair_server, pairing_cookie
 import pytest
 
 
@@ -46,7 +47,9 @@ def server_url():
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     try:
-        yield f'http://127.0.0.1:{server.server_port}'
+        root=f'http://127.0.0.1:{server.server_port}'
+        pair_server(root,'secret')
+        yield root
     finally:
         server.shutdown()
         t.join(timeout=2)
@@ -54,7 +57,7 @@ def server_url():
 
 
 def get(url):
-    request = urllib.request.Request(url, headers={'X-Colab-Token': 'secret'})
+    request = urllib.request.Request(url, headers=auth_headers(url))
     with urllib.request.urlopen(request,timeout=3) as r: return r.status, r.read(), r.headers
 
 
@@ -93,19 +96,49 @@ def test_web_blocks_wrong_host(server_url):
     assert err.value.code==403
 
 
-def test_web_api_reads_require_process_token(server_url):
-    for headers in ({}, {'X-Colab-Token': 'wrong'}):
-        req=urllib.request.Request(server_url+'/api/overview',headers=headers)
-        with pytest.raises(urllib.error.HTTPError) as err:
-            urllib.request.urlopen(req,timeout=3)
-        assert err.value.code==403
+def test_web_api_reads_require_paired_session(server_url):
+    paths=('/api/auth/session',
+           '/api/overview',
+           '/api/local/download?directory=/tmp&name=secret',
+           '/api/files/download?session=training&endpoint=demo-endpoint&path=/content/secret')
+    cookie_only={'Cookie':auth_headers(server_url)['Cookie']}
+    for path in paths:
+        for headers in ({}, {'X-Colab-Token': 'secret'}, cookie_only):
+            req=urllib.request.Request(server_url+path,headers=headers)
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(req,timeout=3)
+            assert err.value.code==403
     status,body,_=get(server_url+'/api/overview')
     assert status==200 and json.loads(body)['sessions']
 
 
+def test_disclosed_header_cannot_authorize_exec(server_url):
+    request=urllib.request.Request(server_url+'/api/exec',method='POST',
+        headers={'X-Colab-Token':'secret','Content-Type':'application/json'},
+        data=b'{"session":"training","endpoint":"demo-endpoint","code":"print(1)"}')
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(request,timeout=3)
+    assert err.value.code==403
+
+
+def test_pairing_is_one_time_and_not_disclosed(server_url):
+    with urllib.request.urlopen(server_url+'/',timeout=3) as response:
+        page=response.read()
+    assert b'secret' not in page and b'__COLAB_TOKEN__' not in page
+    cookie=pairing_cookie(server_url)
+    assert 'HttpOnly' in cookie and 'SameSite=Strict' in cookie and 'Path=/' in cookie
+    _,session_body,_=get(server_url+'/api/auth/session')
+    assert json.loads(session_body)['ok'] is True
+    replay=urllib.request.Request(server_url+'/api/auth/pair',method='POST',
+        headers={'Content-Type':'application/json'},data=b'{"pairing_token":"secret"}')
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(replay,timeout=3)
+    assert err.value.code==403
+
+
 def test_web_demo_blocks_writes(server_url):
     req=urllib.request.Request(server_url+'/api/sessions/stop', method='POST',
-         headers={'X-Colab-Token':'secret','Content-Type':'application/json'},
+         headers=auth_headers(server_url,{'Content-Type':'application/json'}),
          data=b'{"session":"training","endpoint":"demo-endpoint"}')
     with pytest.raises(urllib.error.HTTPError) as err:
         urllib.request.urlopen(req,timeout=3)
@@ -114,7 +147,7 @@ def test_web_demo_blocks_writes(server_url):
 
 def test_web_csrf(server_url):
     req=urllib.request.Request(server_url+'/api/sessions/stop', method='POST',
-         headers={'X-Colab-Token':'bad','Content-Type':'application/json'},
+         headers=auth_headers(server_url,{'X-Colab-CSRF':'bad','Content-Type':'application/json'}),
          data=b'{"session":"training"}')
     with pytest.raises(urllib.error.HTTPError) as err:
         urllib.request.urlopen(req,timeout=3)
@@ -144,12 +177,13 @@ def test_metrics_get_is_read_only_and_bootstrap_is_authenticated():
         with pytest.raises(urllib.error.HTTPError) as err:
             urllib.request.urlopen(root+'/api/metrics?session=training&endpoint=demo-endpoint',timeout=3)
         assert err.value.code==403 and backend.calls==[]
+        pair_server(root,'secret')
         _,body,_=get(root+'/api/metrics?session=training&endpoint=demo-endpoint')
         assert json.loads(body)['needs_bootstrap'] is True
         assert 'monitor_start' not in backend.calls
         start=urllib.request.Request(root+'/api/monitor/start',method='POST',
             data=b'{"session":"training","endpoint":"demo-endpoint"}',
-            headers={'X-Colab-Token':'secret','Content-Type':'application/json'})
+            headers=auth_headers(root,{'Content-Type':'application/json'}))
         with urllib.request.urlopen(start,timeout=3) as response:
             assert json.load(response)['skipped'] is True
         assert backend.calls[-1]=='monitor_start'
@@ -160,9 +194,11 @@ def test_metrics_get_is_read_only_and_bootstrap_is_authenticated():
 def test_browser_authenticates_api_reads_and_downloads(server_url):
     _,app,_=get(server_url+'/app.js')
     source=app.decode('utf-8')
-    assert "const authenticatedHeaders = (headers = {}) => ({...headers, 'X-Colab-Token': csrf});" in source
+    assert "'X-Colab-Client': clientToken, 'X-Colab-CSRF': csrf" in source
+    assert "await establishSession();" in source
+    assert "body:JSON.stringify({pairing_token:pairingToken})" in source
     assert "if (opts.method === 'POST')" not in source
-    assert source.count('headers:authenticatedHeaders()') == 2
+    assert source.count('headers:authenticatedHeaders()') == 3
     assert "api('/api/monitor/start', {method:'POST'" in source
 
 
@@ -224,14 +260,16 @@ def test_font_install_action_is_local_and_auth_protected(monkeypatch, tmp_path):
     runner = threading.Thread(target=server.serve_forever, daemon=True)
     runner.start()
     try:
-        endpoint=f'http://127.0.0.1:{server.server_port}/api/font/install'
+        root=f'http://127.0.0.1:{server.server_port}'
+        pair_server(root,'token')
+        endpoint=root+'/api/font/install'
         bad=urllib.request.Request(endpoint, method='POST', data=b'{}',
-                                   headers={'X-Colab-Token':'wrong', 'Content-Type':'application/json'})
+                                   headers=auth_headers(root,{'X-Colab-CSRF':'wrong','Content-Type':'application/json'}))
         with pytest.raises(urllib.error.HTTPError) as err:
             urllib.request.urlopen(bad, timeout=3)
         assert err.value.code==403 and not called
         req=urllib.request.Request(endpoint, method='POST', data=b'{}',
-                                   headers={'X-Colab-Token':'token', 'Content-Type':'application/json'})
+                                   headers=auth_headers(root,{'Content-Type':'application/json'}))
         with urllib.request.urlopen(req, timeout=3) as response:
             body=json.load(response)
         assert body['font_installed'] and len(called)==1

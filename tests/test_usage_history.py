@@ -14,6 +14,7 @@ import pytest
 from colab_control.models import Session, Usage
 from colab_control.usage_history import DailyUsageHistory
 from colab_control.server import build_handler
+from auth_helpers import auth_headers, pair_server
 
 
 def at(day, hour, minute, second=0):
@@ -133,8 +134,9 @@ def test_history_api_reads_without_new_live_cli_calls(tmp_path,monkeypatch):
     srv=ThreadingHTTPServer(('127.0.0.1',0),build_handler(ForbiddenBackend(),'csrf',history=store))
     thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
     try:
-        request=Request(f'http://127.0.0.1:{srv.server_port}/api/history?days=30',
-                        headers={'X-Colab-Token':'csrf'})
+        root=f'http://127.0.0.1:{srv.server_port}'
+        pair_server(root,'csrf')
+        request=Request(root+'/api/history?days=30',headers=auth_headers(root))
         with urlopen(request,timeout=2) as r:
             x=json.load(r)
         assert x['days'][0]['date']=='2026-11-06' and x['sample_interval_seconds']==120

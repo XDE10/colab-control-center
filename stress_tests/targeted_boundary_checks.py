@@ -21,8 +21,13 @@ with tempfile.TemporaryDirectory() as d:
   fake=Fake()
   s=ThreadingHTTPServer(('127.0.0.1',0), build_handler(fake,'csrf', origins=SessionOrigins(Path(d)/'origin.json',Path(d)/'history')))
   t=threading.Thread(target=s.serve_forever,daemon=True);t.start()
+  root='http://127.0.0.1:%d'%s.server_port
+  pair=Request(root+'/api/auth/pair',data=b'{"pairing_token":"csrf"}',method='POST',headers={'Content-Type':'application/json'})
+  with urlopen(pair) as response:
+    paired=json.load(response);cookie=response.headers['Set-Cookie'].split(';',1)[0]
+  auth={'Cookie':cookie,'X-Colab-Client':paired['client_token'],'X-Colab-CSRF':paired['csrf_token']}
   def post(api,body):
-    req=Request('http://127.0.0.1:%d%s'%(s.server_port,api),data=json.dumps(body).encode(),method='POST',headers={'Content-Type':'application/json','X-Colab-Token':'csrf'})
+    req=Request(root+api,data=json.dumps(body).encode(),method='POST',headers={**auth,'Content-Type':'application/json'})
     try:
       with urlopen(req) as r:return r.status,json.load(r)
     except HTTPError as e:return e.code,json.load(e)

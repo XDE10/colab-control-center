@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
+from auth_helpers import auth_headers, pair_server
 from colab_control.backend import CliError
 from colab_control import file_ops
 from colab_control.file_ops import _remote_code, manage_file, MAX_LOCAL_RELAY_BYTES
@@ -204,10 +205,11 @@ def test_restore_does_not_block_local_ops_or_another_session(projects):
     b=SlowBackend();server=ThreadingHTTPServer(('127.0.0.1',0),build_handler(b,'csrf',demo=False))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     root=f'http://127.0.0.1:{server.server_port}'
+    pair_server(root,'csrf')
     results=[]
     def post(endpoint,data,timeout=2):
         raw=json.dumps(data).encode()
-        request=Request(root+endpoint,data=raw,headers={'X-Colab-Token':'csrf','Content-Type':'application/json'})
+        request=Request(root+endpoint,data=raw,headers=auth_headers(root,{'Content-Type':'application/json'}))
         with urlopen(request,timeout=timeout) as resp:return json.loads(resp.read())
     thread=threading.Thread(target=lambda: results.append(post('/api/environment/restore',{'session':'s1','endpoint':'endpoint-1','source':'wsl'},timeout=9)))
     thread.start()
@@ -218,11 +220,11 @@ def test_restore_does_not_block_local_ops_or_another_session(projects):
         assert (projects/'alpha'/'created').is_dir()
         assert post('/api/sessions/stop',{'session':'s2','endpoint':'endpoint-2'})['ok']
         assert b.stops == ['s2']
-        metrics_request=Request(root+'/api/metrics?session=s1&endpoint=endpoint-1',headers={'X-Colab-Token':'csrf'})
+        metrics_request=Request(root+'/api/metrics?session=s1&endpoint=endpoint-1',headers=auth_headers(root))
         with urlopen(metrics_request,timeout=2) as response:
             metrics=json.loads(response.read())
         assert metrics['metrics']['gpu_percent'] == 35
-        overview_request=Request(root+'/api/overview',headers={'X-Colab-Token':'csrf'})
+        overview_request=Request(root+'/api/overview',headers=auth_headers(root))
         with urlopen(overview_request,timeout=2) as response:
             overview=json.loads(response.read())
         assert len(overview['sessions']) == 2

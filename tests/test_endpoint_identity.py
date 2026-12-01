@@ -10,6 +10,7 @@ import pytest
 from colab_control.server import build_handler
 from colab_control.models import Session, Usage
 from colab_control.session_origins import SessionOrigins
+from auth_helpers import auth_headers, pair_server
 
 class RemoteStub:
     def __init__(self):
@@ -36,12 +37,14 @@ def mock_http(tmp_path):
     server=ThreadingHTTPServer(('127.0.0.1',0),build_handler(
         backend,'csrf',origins=SessionOrigins(tmp_path/'origins.json',tmp_path/'history')))
     worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
-    yield 'http://127.0.0.1:'+str(server.server_port),backend
+    root='http://127.0.0.1:'+str(server.server_port)
+    pair_server(root,'csrf')
+    yield root,backend
     server.shutdown();server.server_close();worker.join(2)
 
 def send(base,method,path,data=None):
     req=Request(base+path,method=method,data=json.dumps(data).encode() if data is not None else None,
-                headers={'X-Colab-Token':'csrf','Content-Type':'application/json'})
+                headers=auth_headers(base,{'Content-Type':'application/json'}))
     try:
         with urlopen(req,timeout=3) as r:return r.status,json.load(r)
     except HTTPError as e:return e.code,json.load(e)

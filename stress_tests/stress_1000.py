@@ -84,11 +84,20 @@ class CliEmulator:
             raise AssertionError(f'UNEXPECTED MOCK CLI COMMAND: {args!r}')
 
 class Client:
-    def __init__(self, port): self.base=f'http://127.0.0.1:{port}'
+    def __init__(self, port, pairing_token):
+        self.base=f'http://127.0.0.1:{port}'
+        request=Request(self.base+'/api/auth/pair',method='POST',
+            data=json.dumps({'pairing_token':pairing_token}).encode(),
+            headers={'Origin':self.base,'Content-Type':'application/json'})
+        with urlopen(request,timeout=5) as response:
+            paired=json.load(response)
+            self.auth={'Cookie':response.headers['Set-Cookie'].split(';',1)[0],
+                       'X-Colab-Client':paired['client_token'],
+                       'X-Colab-CSRF':paired['csrf_token']}
     def call(self, method, path, data=None):
         payload=json.dumps(data).encode() if data is not None else None
-        headers={'Origin':self.base}
-        if method=='POST': headers.update({'X-Colab-Token':'stress-test-token','Content-Type':'application/json'})
+        headers={'Origin':self.base,**self.auth}
+        if method=='POST': headers['Content-Type']='application/json'
         req=Request(self.base+path, method=method, data=payload, headers=headers)
         try:
             with urlopen(req,timeout=5) as resp:
@@ -131,7 +140,7 @@ with tempfile.TemporaryDirectory(prefix='ccc-stress-1000-') as tempdir:
     server=ThreadingHTTPServer(('127.0.0.1',0),build_handler(backend,'stress-test-token',origins=origins,history=history))
     worker=threading.Thread(target=server.serve_forever,daemon=True)
     worker.start()
-    client=Client(server.server_port)
+    client=Client(server.server_port,'stress-test-token')
     # Four conditions each scenario, sampled across CPU and T4 only.
     scenario_types=(['lifecycle']*580 + ['duplicate']*90 + ['stale_vm']*90 +
                     ['busy_rebuild']*80 + ['input_reject']*70 + ['cli_failure']*50 +

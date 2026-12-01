@@ -13,6 +13,7 @@ from colab_control.drive import (
     root_for_mode, mount_point_for_mode,
 )
 from colab_control.server import build_handler
+from auth_helpers import auth_headers, pair_server
 from colab_control.workspace import terminal_launch_args, open_wsl_command
 
 
@@ -72,14 +73,16 @@ def demo_server():
     t=threading.Thread(target=server.serve_forever,daemon=True)
     t.start()
     try:
-        yield f'http://127.0.0.1:{server.server_port}'
+        root=f'http://127.0.0.1:{server.server_port}'
+        pair_server(root,'token')
+        yield root
     finally:
         server.shutdown();t.join(timeout=3);server.server_close()
 
 
 def test_drive_modes_in_http_api(demo_server):
     def get(path):
-        request=urllib.request.Request(demo_server+path,headers={'X-Colab-Token':'token'})
+        request=urllib.request.Request(demo_server+path,headers=auth_headers(demo_server))
         with urllib.request.urlopen(request,timeout=3) as response:
             return json.load(response)
     bootstrap=get('/api/bootstrap')
@@ -102,8 +105,10 @@ def test_drive_mount_endpoint_routes_to_terminal(monkeypatch):
     server=ThreadingHTTPServer(('127.0.0.1',0),build_handler(DemoBackend(),'token',demo=False))
     t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
     try:
-        url=f'http://127.0.0.1:{server.server_port}/api/drive/mount'
-        req=urllib.request.Request(url,method='POST',data=json.dumps({'session':'training','endpoint':'demo-endpoint','drive_mode':'official'}).encode(),headers={'Content-Type':'application/json','X-Colab-Token':'token'})
+        root=f'http://127.0.0.1:{server.server_port}'
+        pair_server(root,'token')
+        url=root+'/api/drive/mount'
+        req=urllib.request.Request(url,method='POST',data=json.dumps({'session':'training','endpoint':'demo-endpoint','drive_mode':'official'}).encode(),headers=auth_headers(root,{'Content-Type':'application/json'}))
         with urllib.request.urlopen(req,timeout=4) as response: answer=json.load(response)
         assert answer['ok'] and not answer['opened']
         assert answer['command'].endswith('/content/drive')

@@ -1,5 +1,6 @@
 import json
 import pytest
+from auth_helpers import auth_headers, pair_server
 from colab_control import preferences
 
 
@@ -29,8 +30,9 @@ def test_settings_restored_across_browser_ports(tmp_path, monkeypatch):
         srv=ThreadingHTTPServer(('127.0.0.1',0),build_handler(DemoBackend(),'test',demo=True))
         t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
         try:
-            request=urllib.request.Request(f'http://127.0.0.1:{srv.server_port}/api/bootstrap',
-                                           headers={'X-Colab-Token':'test'})
+            root=f'http://127.0.0.1:{srv.server_port}'
+            pair_server(root,'test')
+            request=urllib.request.Request(root+'/api/bootstrap',headers=auth_headers(root))
             with urllib.request.urlopen(request,timeout=3) as r:
                 result=json.loads(r.read())
             assert result['saved_settings']['driveMode']=='custom'

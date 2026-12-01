@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 web=root/'src/colab_control/web'
 out=root/'.test-output'/'previews';out.mkdir(parents=True,exist_ok=True)
-markup=(web/'index.html').read_text().replace('__COLAB_TOKEN__','preview-token')
+markup=(web/'index.html').read_text()
 markup=re.sub(r'<script[^>]+src="/[^>]+></script>', '', markup)
 markup=re.sub(r'<link[^>]+href="/app.css"[^>]*>', '', markup)
 mock=(root/'tests/fixtures/offline_api_mock.js').read_text()

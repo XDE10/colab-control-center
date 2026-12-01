@@ -2,6 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
+from auth_helpers import auth_headers, pair_server
 
 from colab_control.file_ops import (FileConflict, manage_file, delete_local,
                                     create_folder, entry_name)
@@ -146,11 +147,13 @@ def test_file_manage_http_copy_and_conflict(projects):
     server=ThreadingHTTPServer(('127.0.0.1',0),build_handler(DemoBackend(),'csrf-token',demo=False))
     th=threading.Thread(target=server.serve_forever,daemon=True);th.start()
     try:
-        url=f'http://127.0.0.1:{server.server_port}/api/files/manage'
+        root=f'http://127.0.0.1:{server.server_port}'
+        pair_server(root,'csrf-token')
+        url=root+'/api/files/manage'
         body=json.dumps(dict(source='local',source_dir=str(projects/'alpha'),name='dataset.csv',
                              destination='local',destination_dir=str(projects/'beta'),move=False)).encode()
-        req=lambda: urllib.request.Request(url,data=body,method='POST',headers={
-            'X-Colab-Token':'csrf-token','Content-Type':'application/json'})
+        req=lambda: urllib.request.Request(url,data=body,method='POST',headers=auth_headers(
+            root,{'Content-Type':'application/json'}))
         with urllib.request.urlopen(req(),timeout=4) as response:
             data=json.loads(response.read())
             assert response.status==200 and data['ok']

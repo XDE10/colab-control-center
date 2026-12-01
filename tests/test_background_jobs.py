@@ -13,6 +13,7 @@ import pytest
 from colab_control.background_jobs import TaskCenter, JobError
 from colab_control.models import Session, Usage
 from colab_control.server import build_handler
+from auth_helpers import auth_headers, pair_server
 from colab_control import workspace
 
 
@@ -46,19 +47,21 @@ def service(monkeypatch,tmp_path):
     backend=WaitingBackend()
     srv=ThreadingHTTPServer(('127.0.0.1',0),build_handler(backend,'csrf'))
     thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
-    yield f'http://127.0.0.1:{srv.server_port}',backend,projects
+    root=f'http://127.0.0.1:{srv.server_port}'
+    pair_server(root,'csrf')
+    yield root,backend,projects
     backend.release.set()
     srv.shutdown();srv.server_close();thread.join(2)
 
 
 def post(url, path, payload):
     req=Request(url+path,data=json.dumps(payload).encode(),
-       headers={'X-Colab-Token':'csrf','Content-Type':'application/json'},method='POST')
+       headers=auth_headers(url,{'Content-Type':'application/json'}),method='POST')
     with urlopen(req,timeout=3) as response:return json.load(response)
 
 
 def get(url,path):
-    request=Request(url+path,headers={'X-Colab-Token':'csrf'})
+    request=Request(url+path,headers=auth_headers(url))
     with urlopen(request,timeout=3) as response:return json.load(response)
 
 
