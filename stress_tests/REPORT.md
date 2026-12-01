@@ -1,6 +1,8 @@
-# Colab Control Center v0.4.20 — 1000 轮离线压力测试报告
+# Colab Control Center v0.4.20 — 历史离线压力测试报告
 
 日期：2026-11-06  |  基线：v0.4.19  |  修复版：v0.4.20
+
+> 本文记录的是 v0.4.20 时的一次历史模拟运行。当前仓库源码为 v0.4.23，未附 v0.4.20 标签或当时构建的 wheel/源码包，因此不能用当前 HEAD 精确重现本文的历史数字。下方另列当前源码的独立重跑结果。
 
 ## 一、范围与结论
 
@@ -55,20 +57,30 @@
 
 ## 五、复现方法（不会产生真实 Colab 会话）
 
-在源码包根目录：
+在当前仓库根目录运行一次新的模拟（输出写入系统临时目录，不会覆盖仓库中的历史结果）：
 
 ```bash
-PYTHONPATH=src python -m pytest -q
-PYTHONPATH=src python stress_tests/stress_1000.py stress_tests/replay_results.json
+PYTHONPATH=src python stress_tests/stress_1000.py /tmp/ccc-stress/stress_results.json
 PYTHONPATH=src python stress_tests/targeted_boundary_checks.py
 ```
 
-注意脚本内部专门构造了 `CliEmulator`，不会调用官方 `colab` 二进制。请勿为了“复现”将其改成真实 Colab CLI 并批量申请资源。
+压力脚本会在指定目录生成新的 JSON 汇总和 `stress_cases.csv`。它专门构造了 `CliEmulator`，不会调用官方 `colab` 二进制；不要为了“复现”将其改成真实 Colab CLI 并批量申请资源。
 
-## 六、交付物
+## 六、当前源码重跑（2026-12-01）
 
-- Wheel：`colab_cli_control_center-0.4.20-py3-none-any.whl`
-- 完整源码：`colab-cli-control-center-v0.4.20.zip`
-- 1000 条场景明细：`stress_cases.csv`
-- 机器可读汇总：`stress_results_patched.json`
-- 本报告：`COLAB_1000_STRESS_REPORT.md`
+在源码提交 `72fe08b` 上按上述命令运行：
+
+- 1000 个模拟场景全部通过；模拟创建 880 次（CPU 730、T4 150），模拟 CLI 调用 7690 次。
+- 定向身份边界检查中，缺少或提供错误 endpoint 的停止、重启和删除请求均返回 HTTP 400，后端调用数为 0。
+- 实际 Colab 会话创建：0；实际 CU 消耗：0。
+
+此结果验证当前源码的模拟流程，不改变或追溯 v0.4.20 历史报告中的数据。
+
+## 七、仓库内证据
+
+- 历史机器可读汇总：`stress_tests/stress_results_patched.json`
+- 当前压力测试脚本：`stress_tests/stress_1000.py`
+- 当前定向边界检查：`stress_tests/targeted_boundary_checks.py`
+- 本历史报告：`stress_tests/REPORT.md`
+
+原始 v0.4.20 Wheel、源码 ZIP 和逐场景 CSV 不包含在当前仓库中；不要把它们视为可从此仓库下载的发行资产。
