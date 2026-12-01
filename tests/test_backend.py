@@ -1,4 +1,7 @@
 from pathlib import Path
+import json
+import sys
+import time
 import pytest
 from colab_control.backend import ColabBackend, CliError, CommandResult, DemoBackend
 
@@ -118,3 +121,59 @@ def test_backend_sessions_empty_message_no_phantom_runtime():
     r = FakeRunner("[colab] No active sessions found on server.\n")
     assert ColabBackend(r).sessions() == []
     assert r.calls == [(["sessions"], None, 25)]
+
+
+class MonitorRunner:
+    def __init__(self, payload):
+        self.payload = payload
+        self.calls = []
+
+    def run(self, args, *, stdin=None, timeout=25, max_file_bytes=None):
+        self.calls.append((args, stdin, timeout, max_file_bytes))
+        Path(args[-1]).write_text(json.dumps(self.payload), encoding='utf-8')
+        return CommandResult('')
+
+
+def test_monitor_download_is_bounded_and_valid_samples_still_parse():
+    from colab_control.monitor_agent import AGENT_MAX_BYTES
+    sampled_at = time.time()
+    runner = MonitorRunner({'sampled_at': sampled_at, 'gpu_percent': 42})
+    metrics, stamp = ColabBackend(runner).monitor_read('training')
+    args, stdin, timeout, max_file_bytes = runner.calls[0]
+    assert args[:3] == ['download', '-s', 'training']
+    assert stdin is None and timeout == 15 and max_file_bytes == AGENT_MAX_BYTES
+    assert stamp == sampled_at and metrics.gpu_percent == 42
+
+
+def test_file_limit_wrapper_sets_hard_limit_before_exec(monkeypatch):
+    from colab_control import _limited_exec
+    calls = []
+    monkeypatch.setattr(_limited_exec.signal, 'signal',
+                        lambda sig, action: calls.append(('signal', sig, action)))
+    monkeypatch.setattr(_limited_exec.resource, 'setrlimit',
+                        lambda kind, limits: calls.append(('limit', kind, limits)))
+    def stop_exec(binary, argv):
+        calls.append(('exec', binary, argv))
+        raise RuntimeError('exec intercepted')
+    monkeypatch.setattr(_limited_exec.os, 'execvp', stop_exec)
+    with pytest.raises(RuntimeError, match='intercepted'):
+        _limited_exec.exec_with_file_limit(['16384', 'colab', 'download'])
+    assert calls[0][:2] == ('signal', _limited_exec.signal.SIGXFSZ)
+    assert calls[1] == ('limit', _limited_exec.resource.RLIMIT_FSIZE, (16384, 16384))
+    assert calls[2] == ('exec', 'colab', ['colab', 'download'])
+
+
+def test_subprocess_runner_wraps_only_file_limited_calls(monkeypatch):
+    from colab_control import backend as backend_module
+    from colab_control.backend import SubprocessRunner
+    commands = []
+    def capture(command, **kwargs):
+        commands.append(command)
+        return backend_module.subprocess.CompletedProcess(command, 0, '', '')
+    monkeypatch.setattr(backend_module.subprocess, 'run', capture)
+    runner = SubprocessRunner('/bin/true')
+    runner.run(['download', 'target'], max_file_bytes=16384)
+    runner.run(['status'])
+    assert commands[0] == [sys.executable, '-m', 'colab_control._limited_exec',
+                           '16384', '/bin/true', 'download', 'target']
+    assert commands[1] == ['/bin/true', 'status']

@@ -8,6 +8,10 @@ import re
 from typing import Any
 
 
+# Keep remote components aligned with the local filename boundary.
+UNSAFE_PATH_COMPONENT = re.compile(r'[\x00-\x1f\x7f-\x9f";]')
+
+
 @dataclass(frozen=True)
 class Usage:
     balance: float | None = None
@@ -136,9 +140,11 @@ def parse_files(output: str) -> list[RemoteFile]:
 def normalize_remote_path(path: str) -> str:
     """CLI contents paths are relative to VM filesystem root, e.g. content/foo.
 
-    Reject traversal so a crafted UI path cannot unexpectedly escape the intended
-    /content tree. This is a UX safety guard, not a server security boundary.
+    Reject traversal and component characters that are unsafe when the path later
+    crosses CLI or HTTP boundaries.
     """
+    if UNSAFE_PATH_COMPONENT.search(path):
+        raise ValueError("Path contains unsafe characters")
     p = path.strip()
     if not p:
         return "content"
@@ -152,7 +158,8 @@ def normalize_remote_path(path: str) -> str:
 
 
 def join_remote(directory: str, name: str) -> str:
-    if name in ("", ".", "..") or "/" in name or "\\" in name:
+    if (name in ("", ".", "..") or "/" in name or "\\" in name
+            or UNSAFE_PATH_COMPONENT.search(name)):
         raise ValueError("Invalid remote file name")
     return "/" + normalize_remote_path(directory).rstrip("/") + "/" + name
 

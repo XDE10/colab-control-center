@@ -36,6 +36,7 @@ from .background_jobs import TaskCenter
 from .usage_history import DailyUsageHistory, HistorySampler
 from .history_backup import HistoryBackup
 from .session_origins import SessionOrigins
+from .monitor_gate import MonitorReadDeferred, MonitorReadGate
 from .transfer_jobs import TransferManager, transfer_manifest, rclone_binary_config, stream_to_drive, MAX_STREAM_BYTES, stage_destination
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -43,7 +44,8 @@ MAX_JSON_BYTES = 80_000
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
 MAX_CONCURRENT_API_READS = 8
 SESSION_PATTERN = re.compile(r"^[\w.\-]{1,64}$", re.ASCII)
-SAFE_FILE = re.compile(r"^[^/\\\x00]+$")
+SAFE_FILE = re.compile(r'^[^/\\\x00-\x1f\x7f-\x9f";]+$')
+SAFE_DOWNLOAD_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,16}\Z")
 
 
 def validate_session_name(name: object) -> str:
@@ -59,6 +61,13 @@ def validate_remote_file(path: object) -> str:
     if norm in {"content", "content/mydrive", "content/drive", "content/drive/MyDrive"}:
         raise ValueError("无法操作受保护的根目录")
     return "/" + norm
+
+
+def _download_content_disposition(name: str) -> str:
+    """Build one safe header line while retaining Unicode via RFC 5987."""
+    suffix = Path(name).suffix
+    fallback = "download" + suffix if SAFE_DOWNLOAD_SUFFIX.fullmatch(suffix) else "download"
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(name, safe="")}'
 
 
 def build_handler(backend: ColabBackend, token: str, demo: bool = False, history: DailyUsageHistory | None = None, backup: HistoryBackup | None = None, origins: SessionOrigins | None = None):
@@ -81,7 +90,9 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
             yield
         finally:
             lock.release()
+    monitor_bootstrapped: set[tuple[str, str]] = set()
     monitor_starting: set[tuple[str, str]] = set()
+    monitor_reads = MonitorReadGate()
     def check_transfer_identity(name: str, endpoint: str):
         active = next((s for s in backend.sessions() if s.name == name and s.manageable), None)
         if not active or not endpoint or active.endpoint != endpoint:
@@ -372,15 +383,30 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                                    'sampled_at':__import__('time').time(),
                                    'source':'demo'})
                         return
+                    key = (s.name, s.endpoint)
                     # Reading this file does NOT interrupt a busy notebook kernel.
+                    # Bootstrap stays on POST /api/monitor/start so a cross-site GET
+                    # cannot execute notebook code. The read gate still caps retries.
                     try:
-                        sample, timestamp = backend.monitor_read(s.name)
+                        with monitor_reads.attempt(key):
+                            sample, timestamp = backend.monitor_read(s.name)
+                        with mutex:
+                            monitor_bootstrapped.add(key)
                         self._session(s.name, s.endpoint)
                         self.json({'metrics':asdict(sample), 'session':s.name,
                                    'endpoint':s.endpoint, 'sampled_at':timestamp,
                                    'source':'background'})
                         return
-                    except (CliError, OSError, ValueError, json.JSONDecodeError):
+                    except MonitorReadDeferred as exc:
+                        self.json({'skipped':True, 'reason':str(exc)})
+                        return
+                    except (CliError, OSError, ValueError, json.JSONDecodeError) as exc:
+                        monitor_error = str(exc)[:160]
+                        with mutex:
+                            already_bootstrapped = key in monitor_bootstrapped
+                        if already_bootstrapped:
+                            self.json({'skipped':True, 'reason':'监控采样暂时无效：' + monitor_error})
+                            return
                         self.json({'skipped':True,'needs_bootstrap':True,
                                    'reason':'监控尚未初始化或采样暂不可用'})
                     return
@@ -391,7 +417,8 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         return
                     from .monitor_gate import validate_monitor_sample
                     try:
-                        metrics, stamp = backend.monitor_read(s.name)
+                        with monitor_reads.attempt((s.name, s.endpoint)):
+                            metrics, stamp = backend.monitor_read(s.name)
                         validate_monitor_sample(metrics, stamp, s.hardware)
                         self._session(s.name, s.endpoint)
                         self.json({'ready': True, 'sampled_at': stamp, 'source': 'agent'})
@@ -442,9 +469,8 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         raise ValueError('请选择可下载的 WSL 文件')
                     if target.stat().st_size > MAX_UPLOAD_BYTES:
                         raise ValueError('文件超过 128 MB；请通过文件管理器直接访问 WSL 文件')
-                    ascii_name = 'download' + target.suffix.encode('ascii','ignore').decode('ascii')
                     self._send(200, target.read_bytes(), mimetypes.guess_type(name)[0] or 'application/octet-stream', headers={
-                        'Content-Disposition': f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(name)}'})
+                        'Content-Disposition': _download_content_disposition(name)})
                     return
                 if path == "/api/files/download":
                     s = self._session(params.get("session"), params.get("endpoint"))
@@ -460,8 +486,7 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         if local.stat().st_size != expected_size:
                             raise CliError("下载文件大小与预检不一致，已拒绝发送不完整文件")
                         typ = mimetypes.guess_type(local.name)[0] or "application/octet-stream"
-                        ascii_name = "download" + local.suffix.encode("ascii", "ignore").decode("ascii")
-                        headers = {"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(local.name)}"}
+                        headers = {"Content-Disposition": _download_content_disposition(local.name)}
                         self._send(200, local.read_bytes(), typ, headers=headers)
                     return
                 self.json({"error": "页面不存在"}, 404)
@@ -575,6 +600,10 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                 if path == '/api/monitor/start':
                     s = self._session(data.get('session'), data.get('endpoint'))
                     key = (s.name, s.endpoint)
+                    with mutex:
+                        if key in monitor_bootstrapped:
+                            self.json({'skipped':True,'reason':'监控已初始化，正在等待第一份采样'})
+                            return
                     status = backend.status(s.name)
                     if status and status.status.upper().startswith('BUSY'):
                         self.json({'skipped':True,'reason':'训练任务运行中；需要在空闲时初始化 GPU 监控'})
@@ -593,6 +622,8 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                             if status and status.status.upper().startswith('BUSY'):
                                 raise CliError('会话已忙碌，监控初始化延后')
                             backend.monitor_start(s.name)
+                        with mutex:
+                            monitor_bootstrapped.add(key)
                         # First sample is asynchronous, no blocking wait.
                         self.json({'skipped':True,'reason':'监控已初始化，正在等待第一份采样'})
                     finally:

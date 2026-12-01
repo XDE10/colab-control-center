@@ -4,7 +4,9 @@ Data freshness is based on the *source timestamp*, never on HTTP arrival time.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import math
+import threading
 import time
 
 
@@ -43,3 +45,48 @@ def validate_monitor_sample(sample, timestamp: float, hardware: str, *, now: flo
         # This threshold indicates lack of room for a *new* training process.
         if sample.vram_total_mib - sample.vram_used_mib < 256:
             raise CliError('GPU 剩余显存不足 256 MiB，请检查已有进程')
+
+
+class MonitorReadDeferred(RuntimeError):
+    """A monitor read was skipped because the same runtime is gated."""
+
+
+class MonitorReadGate:
+    """Serialize reads per runtime and back off after malformed remote samples."""
+
+    def __init__(self, initial_delay: float = 5.0, max_delay: float = 60.0) -> None:
+        if initial_delay <= 0 or max_delay < initial_delay:
+            raise ValueError('invalid monitor backoff')
+        self.initial_delay = initial_delay
+        self.max_delay = max_delay
+        self._mutex = threading.Lock()
+        self._in_flight: set[object] = set()
+        self._failures: dict[object, tuple[int, float]] = {}
+
+    @contextmanager
+    def attempt(self, key: object, *, now: float | None = None):
+        current = time.monotonic() if now is None else now
+        with self._mutex:
+            failure_count, retry_at = self._failures.get(key, (0, 0.0))
+            if retry_at > current:
+                wait = max(1, math.ceil(retry_at - current))
+                raise MonitorReadDeferred(f'监控采样异常，{wait} 秒后重试')
+            if key in self._in_flight:
+                raise MonitorReadDeferred('该会话的监控采样正在读取')
+            self._in_flight.add(key)
+        try:
+            yield
+        except Exception:
+            failed_at = time.monotonic() if now is None else now
+            with self._mutex:
+                failure_count = min(failure_count + 1, 5)
+                delay = min(self.max_delay,
+                            self.initial_delay * (2 ** (failure_count - 1)))
+                self._failures[key] = (failure_count, failed_at + delay)
+            raise
+        else:
+            with self._mutex:
+                self._failures.pop(key, None)
+        finally:
+            with self._mutex:
+                self._in_flight.discard(key)

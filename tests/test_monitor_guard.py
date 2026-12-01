@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 from colab_control.backend import CliError, ColabBackend
 from colab_control.models import RemoteMetrics, Session
-from colab_control.monitor_gate import validate_monitor_sample
+from colab_control.monitor_gate import MonitorReadDeferred, MonitorReadGate, validate_monitor_sample
 
 
 def sample(**changes):
@@ -91,3 +91,36 @@ def test_train_uses_no_shell(monkeypatch,tmp_path):
     result=open_wsl_training('a',str(script))
     assert not result['opened']
     assert result['command'].startswith('colab-monitor train -s a -f ')
+
+
+def test_monitor_reads_serialize_per_runtime_without_blocking_others():
+    gate = MonitorReadGate()
+    with gate.attempt(('session-a', 'vm-1'), now=0):
+        with pytest.raises(MonitorReadDeferred, match='正在读取'):
+            with gate.attempt(('session-a', 'vm-1'), now=0):
+                pass
+        with gate.attempt(('session-b', 'vm-2'), now=0):
+            pass
+
+
+def test_monitor_failures_back_off_and_success_resets_delay():
+    gate = MonitorReadGate(initial_delay=5, max_delay=60)
+    with pytest.raises(CliError):
+        with gate.attempt(('session', 'vm'), now=10):
+            raise CliError('oversized sample')
+    with pytest.raises(MonitorReadDeferred, match='1 秒后'):
+        with gate.attempt(('session', 'vm'), now=14):
+            pass
+    with pytest.raises(CliError):
+        with gate.attempt(('session', 'vm'), now=15):
+            raise CliError('still malformed')
+    with pytest.raises(MonitorReadDeferred, match='1 秒后'):
+        with gate.attempt(('session', 'vm'), now=24):
+            pass
+    with gate.attempt(('session', 'vm'), now=25):
+        pass
+    with pytest.raises(CliError):
+        with gate.attempt(('session', 'vm'), now=30):
+            raise CliError('new failure series')
+    with gate.attempt(('session', 'vm'), now=35):
+        pass

@@ -6,6 +6,7 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 from typing import Protocol
 
 from .models import (Usage, Session, RemoteFile, RemoteMetrics, parse_usage,
@@ -27,7 +28,8 @@ class CommandResult:
 
 
 class Runner(Protocol):
-    def run(self, args: list[str], *, stdin: str | None = None, timeout: int = 25) -> CommandResult: ...
+    def run(self, args: list[str], *, stdin: str | None = None, timeout: int = 25,
+            max_file_bytes: int | None = None) -> CommandResult: ...
 
 
 class SubprocessRunner:
@@ -38,11 +40,20 @@ class SubprocessRunner:
     def available(self) -> bool:
         return shutil.which(self.binary) is not None or Path(self.binary).is_file()
 
-    def run(self, args: list[str], *, stdin: str | None = None, timeout: int = 25) -> CommandResult:
+    def run(self, args: list[str], *, stdin: str | None = None, timeout: int = 25,
+            max_file_bytes: int | None = None) -> CommandResult:
         if not self.available:
             raise CliError("colab binary not found. Run this app in the same WSL shell where `colab` works.")
+        command = [self.binary, *args]
+        if max_file_bytes is not None:
+            if type(max_file_bytes) is not int or max_file_bytes < 1:
+                raise ValueError('max_file_bytes must be a positive integer')
+            # Install the hard limit in a fresh process before the CLI can read
+            # or materialize any remote bytes. The CLI and its children inherit it.
+            command = [sys.executable, '-m', 'colab_control._limited_exec',
+                       str(max_file_bytes), *command]
         try:
-            completed = subprocess.run([self.binary, *args], input=stdin, text=True,
+            completed = subprocess.run(command, input=stdin, text=True,
                                        capture_output=True, timeout=timeout, check=False,
                                        encoding="utf-8", errors="replace")
         except subprocess.TimeoutExpired as e:
@@ -62,8 +73,12 @@ class ColabBackend:
     def __init__(self, runner: Runner | None = None) -> None:
         self.runner = runner or SubprocessRunner()
 
-    def _call(self, *args: str, stdin: str | None = None, timeout: int = 25) -> str:
-        return self.runner.run(list(args), stdin=stdin, timeout=timeout).stdout
+    def _call(self, *args: str, stdin: str | None = None, timeout: int = 25,
+              max_file_bytes: int | None = None) -> str:
+        if max_file_bytes is None:
+            return self.runner.run(list(args), stdin=stdin, timeout=timeout).stdout
+        return self.runner.run(list(args), stdin=stdin, timeout=timeout,
+                               max_file_bytes=max_file_bytes).stdout
 
     def usage(self) -> Usage:
         return parse_usage(self._call("usage"))
@@ -89,13 +104,15 @@ class ColabBackend:
             raise CliError("A specific target filename is required")
         return self._call("upload", "-s", name, str(path), target, timeout=180)
 
-    def download(self, name: str, remote: str, local: str) -> str:
+    def download(self, name: str, remote: str, local: str, *, timeout: int = 180,
+                 max_file_bytes: int | None = None) -> str:
         dest = Path(local).expanduser().resolve()
         if dest.exists():
             raise CliError("Local destination already exists; choose a different path")
         if not dest.parent.is_dir():
             raise CliError("Local destination directory does not exist")
-        return self._call("download", "-s", name, normalize_remote_path(remote), str(dest), timeout=180)
+        return self._call("download", "-s", name, normalize_remote_path(remote), str(dest),
+                          timeout=timeout, max_file_bytes=max_file_bytes)
 
     def _remote_file_detail(self, name: str, remote: str, *, digest: bool) -> str:
         """Ask an idle Colab kernel for metadata; never download first and check later."""
@@ -147,12 +164,15 @@ class ColabBackend:
     def monitor_read(self, name: str) -> tuple[RemoteMetrics, float]:
         """Read the 3s agent sample through Contents API, not the busy kernel."""
         import json, time
-        from .monitor_agent import AGENT_FILE
+        from .monitor_agent import AGENT_FILE, AGENT_MAX_BYTES
         from tempfile import TemporaryDirectory
         with TemporaryDirectory(prefix='colab-gpu-sample-') as directory:
             target = Path(directory) / 'metrics.json'
-            self.download(name, AGENT_FILE, str(target))
-            if not target.is_file() or target.stat().st_size > 16384:
+            # A fresh sample is already stale after 18 seconds. Keep this tiny
+            # transfer bounded in both local file allocation and worker time.
+            self.download(name, AGENT_FILE, str(target), timeout=15,
+                          max_file_bytes=AGENT_MAX_BYTES)
+            if not target.is_file() or target.stat().st_size > AGENT_MAX_BYTES:
                 raise CliError('GPU 采样结果不存在或格式异常')
             payload = json.loads(target.read_text(encoding='utf-8'))
         timestamp = float(payload.pop('sampled_at'))
