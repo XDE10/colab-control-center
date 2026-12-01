@@ -22,8 +22,8 @@ The browser regression scripts are optional. They require the `browser-test` ext
 
 ```bash
 python -m pip install -e ".[browser-test]"
-CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_page_scroll_and_explorer_alignment_0423.py
-CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_hidden_scrollbars_0422.py
+CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_page_scroll_and_explorer_alignment.py
+CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_hidden_scrollbars.py
 ```
 
 These browser checks use simulated data and do not require a Google account or create Colab sessions. Do not include credentials, logs, model weights, datasets, or private account data in a change.

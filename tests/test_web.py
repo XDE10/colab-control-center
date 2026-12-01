@@ -186,6 +186,9 @@ def test_new_brand_is_served_and_session_picker_is_not_disabled_forever(server_u
     _, logo, headers = get(server_url + '/colab-logo.svg')
     assert b'#E8710A' in logo and b'#F9AB00' in logo
     assert headers.get('Content-Type', '').startswith('image/svg+xml')
+    _, favicon, favicon_headers = get(server_url + '/favicon.svg')
+    assert favicon == logo
+    assert favicon_headers.get('Content-Type', '').startswith('image/svg+xml')
     _, app, _ = get(server_url + '/app.js')
     script = app.decode('utf-8')
     assert "$('#session-picker').hidden = !available.length;" in script

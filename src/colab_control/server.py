@@ -276,11 +276,15 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
             path, params = parsed.path, self._query()
             try:
                 if path in {"/", "/index.html", "/app.css", "/app.js", "/i18n.js", "/appearance.js", "/favicon.svg", "/colab-logo.svg"}:
-                    filename = "index.html" if path in {"/", "/index.html"} else path[1:]
+                    filename = (
+                        "index.html" if path in {"/", "/index.html"}
+                        else "colab-logo.svg" if path == "/favicon.svg"
+                        else path[1:]
+                    )
                     buf = (WEB_DIR / filename).read_bytes()
                     if filename == "index.html":
                         buf = buf.replace(b"__COLAB_TOKEN__", token.encode())
-                    typ = {"index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript", "i18n.js": "text/javascript", "appearance.js": "text/javascript", "favicon.svg": "image/svg+xml", "colab-logo.svg": "image/svg+xml"}[filename]
+                    typ = {"index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript", "i18n.js": "text/javascript", "appearance.js": "text/javascript", "colab-logo.svg": "image/svg+xml"}[filename]
                     self._send(200, buf, typ + "; charset=utf-8")
                     return
                 if path.startswith("/fonts/"):
