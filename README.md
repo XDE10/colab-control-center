@@ -42,7 +42,7 @@ colab-monitor --demo
 colab-monitor
 ```
 
-启动后在终端查看本机地址。关闭网页不会停止 Colab 会话；停止本地控制台请在启动它的终端按 `Ctrl+C`。更多功能边界及当前改动见 [v0.4.23 变更记录](CHANGELOG_0.4.23.md)。
+启动后在终端查看本机地址。关闭网页不会停止 Colab 会话；停止本地控制台请在启动它的终端按 `Ctrl+C`。更多功能边界及当前改动见[变更记录](CHANGELOG.md)。
 
 ### 测试与复现
 
@@ -61,7 +61,7 @@ CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_page_scroll_and_explor
 CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_hidden_scrollbars_0422.py
 ```
 
-浏览器回归和自动化测试使用模拟数据，不连接真实 Colab 账号。历史 v0.4.20 离线压力测试的范围与限制见 [压力测试报告](COLAB_1000_STRESS_REPORT.md)；它不是 v0.4.23 的端到端结果。当前仓库的 [模拟界面截图](previews/SCREENSHOTS.md) 同样不代表真实账号或 GPU 验收。
+浏览器回归和自动化测试使用模拟数据，不连接真实 Colab 账号。v0.4.20 历史压力报告及其复跑限制见 [`stress_tests/REPORT.md`](stress_tests/REPORT.md)；它不是当前版本的端到端结果。当前仓库的[模拟界面截图](previews/SCREENSHOTS.md)同样不代表真实账号或 GPU 验收。
 
 ### 社区与安全
 
@@ -109,7 +109,7 @@ colab-monitor --demo
 colab-monitor
 ```
 
-Open the local address printed in the terminal. Closing the browser does not stop Colab sessions; stop the local dashboard with `Ctrl+C` in its terminal. See the [v0.4.23 changelog](CHANGELOG_0.4.23.md) for recent changes and feature notes.
+Open the local address printed in the terminal. Closing the browser does not stop Colab sessions; stop the local dashboard with `Ctrl+C` in its terminal. See the [changelog](CHANGELOG.md) for recent changes and feature notes.
 
 ### Tests and reproducibility
 
@@ -128,7 +128,7 @@ CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_page_scroll_and_explor
 CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_hidden_scrollbars_0422.py
 ```
 
-The browser regressions and automated tests use simulated data; they do not connect to a real Colab account. The [historical v0.4.20 offline stress-test report](COLAB_1000_STRESS_REPORT.md) documents its scope and limitations and is not an end-to-end result for v0.4.23. The [UI screenshots](previews/SCREENSHOTS.md) also do not represent real account or GPU validation.
+The browser regressions and automated tests use simulated data; they do not connect to a real Colab account. The [historical v0.4.20 stress-test report](stress_tests/REPORT.md) documents its scope and replay limitations; it is not an end-to-end result for the current version. The [UI screenshots](previews/SCREENSHOTS.md) also do not represent real account or GPU validation.
 
 ### Community and security
 
