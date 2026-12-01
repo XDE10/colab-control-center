@@ -57,8 +57,8 @@ python -m pytest -q
 
 ```bash
 python -m pip install -e ".[browser-test]"
-CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_page_scroll_and_explorer_alignment_0423.py
-CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_hidden_scrollbars_0422.py
+CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_page_scroll_and_explorer_alignment.py
+CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_hidden_scrollbars.py
 ```
 
 浏览器回归和自动化测试使用模拟数据，不连接真实 Colab 账号。v0.4.20 历史压力报告及其复跑限制见 [`stress_tests/REPORT.md`](stress_tests/REPORT.md)；它不是当前版本的端到端结果。当前仓库的[模拟界面截图](previews/SCREENSHOTS.md)同样不代表真实账号或 GPU 验收。
@@ -124,8 +124,8 @@ Optional offline Chromium regressions also require the `browser-test` extra and 
 
 ```bash
 python -m pip install -e ".[browser-test]"
-CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_page_scroll_and_explorer_alignment_0423.py
-CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_hidden_scrollbars_0422.py
+CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_page_scroll_and_explorer_alignment.py
+CHROMIUM_EXECUTABLE=/path/to/chromium python tests/verify_hidden_scrollbars.py
 ```
 
 The browser regressions and automated tests use simulated data; they do not connect to a real Colab account. The [historical v0.4.20 stress-test report](stress_tests/REPORT.md) documents its scope and replay limitations; it is not an end-to-end result for the current version. The [UI screenshots](previews/SCREENSHOTS.md) also do not represent real account or GPU validation.

@@ -1,7 +1,7 @@
 """Verify every real scrolling surface without showing scrollbar chrome.
 
 Chromium renders the actual application with simulated CLI data; this test
-never connects to a real Colab account. Run: python tests/verify_hidden_scrollbars_0422.py
+never connects to a real Colab account. Run: python tests/verify_hidden_scrollbars.py
 """
 from pathlib import Path
 import base64
@@ -66,14 +66,14 @@ with sync_playwright() as p:
     page.locator('#main').focus()
     before=info('#main')['top'];page.keyboard.press('PageDown');page.wait_for_timeout(150)
     assert info('#main')['top']>before,('main keyboard',before,info('#main'))
-    shot('scroll-01-narrow-page.png')
+    shot('narrow-page.png')
     # 2. Settings modal with its fixed header/footer, scrolling middle content.
     page.locator('#settings').click()
     d=hidden('.modal-content');assert d['scrollHeight']>d['height']+40,('modal',d)
     mouse_wheel('.modal-content',1400)
     assert info('.modal-content')['top']>40,('modal wheel',info('.modal-content'))
     assert page.locator('.modal-footer').is_visible() or page.locator('.modal-header').is_visible()
-    shot('scroll-02-settings-bottom.png')
+    shot('settings-scroll.png')
     page.locator('[data-action="modal-close"]').first.click()
     # 3. File list scrolling: insert synthetic long file list in the actual pane.
     page.evaluate("go('files')")
@@ -83,7 +83,7 @@ with sync_playwright() as p:
     d=hidden('.explorer-scroller');assert d['scrollHeight']>d['height']+200,d
     mouse_wheel('.explorer-scroller',920)
     assert info('.explorer-scroller')['top']>100,('files wheel',info('.explorer-scroller'))
-    shot('scroll-03-files-bottom.png')
+    shot('files-scroll.png')
     # 4. Session dropdown when many sessions exist, visible without track.
     page.locator('#session-trigger').click()
     page.locator('#session-menu').evaluate('''el=>{el.insertAdjacentHTML('beforeend', Array.from({length:40},(_,i)=>
@@ -91,7 +91,7 @@ with sync_playwright() as p:
     d=hidden('#session-menu');assert d['scrollHeight']>d['height']+200,d
     mouse_wheel('#session-menu',700)
     assert info('#session-menu')['top']>10,('dropdown wheel',info('#session-menu'))
-    shot('scroll-04-session-picker.png')
+    shot('session-picker-scroll.png')
     page.locator('#session-trigger').click()
     # 5. Logs: lots of output still scrolls independently.
     page.evaluate("go('logs')")
@@ -100,7 +100,7 @@ with sync_playwright() as p:
     d=hidden('#log-output');assert d['scrollHeight']>d['height']+300,d
     mouse_wheel('#log-output',740)
     assert info('#log-output')['top']>20,('logs wheel',info('#log-output'))
-    shot('scroll-05-long-logs.png')
+    shot('logs-scroll.png')
     # 6. Daily usage history with many rows and a narrow horizontal overflow.
     page.evaluate("go('overview')");page.wait_for_timeout(100)
     page.locator('[data-action="usage-history"]').click()
@@ -109,7 +109,7 @@ with sync_playwright() as p:
     mouse_wheel('.history-table-wrap',640)
     assert info('.history-table-wrap')['top']>30 or info('#history-content')['top']>30,('history vertical wheel',info('#history-content'),info('.history-table-wrap'))
     hidden('.history-table-wrap')
-    shot('scroll-06-history-bottom.png')
+    shot('history-scroll.png')
     page.set_viewport_size({'width':360,'height':520})
     page.wait_for_timeout(150)
     w=hidden('.history-table-wrap')
@@ -118,7 +118,7 @@ with sync_playwright() as p:
     page.locator('.history-table-wrap').evaluate('el=>el.scrollLeft=0')
     mouse_wheel('.history-table-wrap',0,650)
     assert info('.history-table-wrap')['left']>0,('horizontal touchpad-like wheel',info('.history-table-wrap'))
-    shot('scroll-07-history-horizontal.png')
+    shot('history-horizontal-scroll.png')
     assert not errors,errors
     print('PASS: no visible scrollbars, page wheel + keyboard, modal, files, session picker, logs, history vertical+horizontal')
     browser.close()
