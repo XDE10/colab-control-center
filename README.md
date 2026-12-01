@@ -53,7 +53,7 @@ python -m pip install -e ".[test]"
 python -m pytest -q
 ```
 
-可选的离线 Chromium 回归还需要安装 `browser-test` extra 和本机 Chromium。若浏览器不在 `/usr/bin/chromium`，通过 `CHROMIUM_EXECUTABLE` 指定路径：
+可选的离线 Chromium 回归还需要安装 `browser-test` extra 和本机 Chromium。若浏览器不在 `/usr/bin/chromium`，通过 `CHROMIUM_EXECUTABLE` 指定路径。测试截图写入被忽略的 `.test-output/previews/`，不会覆盖公开截图：
 
 ```bash
 python -m pip install -e ".[browser-test]"
@@ -120,7 +120,7 @@ python -m pip install -e ".[test]"
 python -m pytest -q
 ```
 
-Optional offline Chromium regressions also require the `browser-test` extra and a local Chromium browser. Set `CHROMIUM_EXECUTABLE` if it is not at `/usr/bin/chromium`:
+Optional offline Chromium regressions also require the `browser-test` extra and a local Chromium browser. Set `CHROMIUM_EXECUTABLE` if it is not at `/usr/bin/chromium`. Generated test screenshots go to the ignored `.test-output/previews/` directory and do not overwrite the published gallery:
 
 ```bash
 python -m pip install -e ".[browser-test]"

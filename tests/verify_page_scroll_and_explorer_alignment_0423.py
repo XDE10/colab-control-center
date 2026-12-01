@@ -4,11 +4,11 @@ import os,re,base64,json
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 web=root/'src/colab_control/web'
-out=root/'previews';out.mkdir(exist_ok=True)
+out=root/'.test-output'/'previews';out.mkdir(parents=True,exist_ok=True)
 markup=(web/'index.html').read_text().replace('__COLAB_TOKEN__','preview-token')
 markup=re.sub(r'<script[^>]+src="/[^>]+></script>', '', markup)
 markup=re.sub(r'<link[^>]+href="/app.css"[^>]*>', '', markup)
-mock=(root/'tests/render_release_048.py').read_text().split("mock=r'''",1)[1].split("'''",1)[0]
+mock=(root/'tests/fixtures/offline_api_mock.js').read_text()
 mock=mock.replace("version:'0.4.8'", "version:'0.4.23'")
 with sync_playwright() as p:
  browser=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_EXECUTABLE','/usr/bin/chromium'),args=['--no-sandbox','--disable-web-security'])
