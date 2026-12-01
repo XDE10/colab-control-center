@@ -18,7 +18,7 @@ Run the automated test suite before opening a pull request:
 python -m pytest -q
 ```
 
-The browser regression scripts are optional. They require the `browser-test` extra and a local Chromium-compatible browser. Set `CHROMIUM_EXECUTABLE` to its executable path when it is not `/usr/bin/chromium`.
+The browser regression scripts are optional. They require the `browser-test` extra and a local Chromium-compatible browser. Set `CHROMIUM_EXECUTABLE` to its executable path when it is not `/usr/bin/chromium`. Generated screenshots go under the ignored `.test-output/previews/` directory, not into the published screenshot gallery.
 
 ```bash
 python -m pip install -e ".[browser-test]"

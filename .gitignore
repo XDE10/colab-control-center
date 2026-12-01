@@ -39,3 +39,4 @@ rclone.conf
 *.zip
 *.whl
 *.tar.gz
+.test-output/
