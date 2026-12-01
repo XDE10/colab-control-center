@@ -42,7 +42,8 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 MAX_JSON_BYTES = 80_000
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
 SESSION_PATTERN = re.compile(r"^[\w.\-]{1,64}$", re.ASCII)
-SAFE_FILE = re.compile(r"^[^/\\\x00]+$")
+SAFE_FILE = re.compile(r'^[^/\\\x00-\x1f\x7f-\x9f";]+$')
+SAFE_DOWNLOAD_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,16}\Z")
 
 
 def validate_session_name(name: object) -> str:
@@ -58,6 +59,13 @@ def validate_remote_file(path: object) -> str:
     if norm in {"content", "content/mydrive", "content/drive", "content/drive/MyDrive"}:
         raise ValueError("无法操作受保护的根目录")
     return "/" + norm
+
+
+def _download_content_disposition(name: str) -> str:
+    """Build one safe header line while retaining Unicode via RFC 5987."""
+    suffix = Path(name).suffix
+    fallback = "download" + suffix if SAFE_DOWNLOAD_SUFFIX.fullmatch(suffix) else "download"
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(name, safe="")}'
 
 
 def build_handler(backend: ColabBackend, token: str, demo: bool = False, history: DailyUsageHistory | None = None, backup: HistoryBackup | None = None, origins: SessionOrigins | None = None):
@@ -456,9 +464,8 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         raise ValueError('请选择可下载的 WSL 文件')
                     if target.stat().st_size > MAX_UPLOAD_BYTES:
                         raise ValueError('文件超过 128 MB；请通过文件管理器直接访问 WSL 文件')
-                    ascii_name = 'download' + target.suffix.encode('ascii','ignore').decode('ascii')
                     self._send(200, target.read_bytes(), mimetypes.guess_type(name)[0] or 'application/octet-stream', headers={
-                        'Content-Disposition': f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(name)}'})
+                        'Content-Disposition': _download_content_disposition(name)})
                     return
                 if path == "/api/files/download":
                     s = self._session(params.get("session"), params.get("endpoint"))
@@ -474,8 +481,7 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         if local.stat().st_size != expected_size:
                             raise CliError("下载文件大小与预检不一致，已拒绝发送不完整文件")
                         typ = mimetypes.guess_type(local.name)[0] or "application/octet-stream"
-                        ascii_name = "download" + local.suffix.encode("ascii", "ignore").decode("ascii")
-                        headers = {"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(local.name)}"}
+                        headers = {"Content-Disposition": _download_content_disposition(local.name)}
                         self._send(200, local.read_bytes(), typ, headers=headers)
                     return
                 self.json({"error": "页面不存在"}, 404)
