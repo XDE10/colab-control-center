@@ -1,6 +1,6 @@
 """Localhost-only HTTP frontend. Uses first-party colab CLI, not a second auth path.
 
-No CDN or network dependency. POST requests require a per-process CSRF token.
+No CDN or network dependency. API requests require a per-process CSRF token.
 Bind only loopback; do not expose to a LAN or tunnel without authentication.
 """
 from __future__ import annotations
@@ -41,6 +41,7 @@ from .transfer_jobs import TransferManager, transfer_manifest, rclone_binary_con
 WEB_DIR = Path(__file__).resolve().parent / "web"
 MAX_JSON_BYTES = 80_000
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
+MAX_CONCURRENT_API_READS = 8
 SESSION_PATTERN = re.compile(r"^[\w.\-]{1,64}$", re.ASCII)
 SAFE_FILE = re.compile(r"^[^/\\\x00]+$")
 
@@ -66,6 +67,7 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
     allocation_lock = threading.Lock()
     watcher_lock = threading.Lock()
     lock_index = threading.Lock()
+    api_read_slots = threading.BoundedSemaphore(MAX_CONCURRENT_API_READS)
     session_locks: dict[str, threading.Lock] = {}
 
     @contextmanager
@@ -79,7 +81,6 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
             yield
         finally:
             lock.release()
-    monitor_bootstrapped: set[tuple[str, str]] = set()
     monitor_starting: set[tuple[str, str]] = set()
     def check_transfer_identity(name: str, endpoint: str):
         active = next((s for s in backend.sessions() if s.name == name and s.manageable), None)
@@ -238,6 +239,12 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                     return False
             return True
 
+        def _authenticated(self) -> bool:
+            if not secrets.compare_digest(self.headers.get("X-Colab-Token", ""), token):
+                self.json({"error": "安全令牌无效，请刷新页面"}, 403)
+                return False
+            return True
+
         def _query(self):
             return {key: val[0] for key, val in parse_qs(urlparse(self.path).query).items()}
 
@@ -274,6 +281,14 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                 return
             parsed = urlparse(self.path)
             path, params = parsed.path, self._query()
+            api_read_acquired = False
+            if path == "/api" or path.startswith("/api/"):
+                if not self._authenticated():
+                    return
+                if not api_read_slots.acquire(blocking=False):
+                    self.json({"error": "读取请求过多，请稍后重试"}, 429)
+                    return
+                api_read_acquired = True
             try:
                 if path in {"/", "/index.html", "/app.css", "/app.js", "/i18n.js", "/appearance.js", "/favicon.svg", "/colab-logo.svg"}:
                     filename = (
@@ -351,52 +366,23 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                     return
                 if path == "/api/metrics":
                     s = self._session(params.get("session"), params.get("endpoint"))
-                    key = (s.name, s.endpoint)
                     if demo:
                         self.json({'metrics':asdict(backend.probe(s.name)),
                                    'session':s.name,'endpoint':s.endpoint,
                                    'sampled_at':__import__('time').time(),
                                    'source':'demo'})
                         return
-                    import time
                     # Reading this file does NOT interrupt a busy notebook kernel.
                     try:
                         sample, timestamp = backend.monitor_read(s.name)
-                        monitor_bootstrapped.add(key)
                         self._session(s.name, s.endpoint)
                         self.json({'metrics':asdict(sample), 'session':s.name,
                                    'endpoint':s.endpoint, 'sampled_at':timestamp,
                                    'source':'background'})
                         return
                     except (CliError, OSError, ValueError, json.JSONDecodeError):
-                        pass
-                    # Bootstrap only from an idle kernel, once per VM. Never
-                    # launch a second probe in a running training kernel.
-                    status = backend.status(s.name)
-                    if status and status.status.upper().startswith('BUSY'):
-                        self.json({'skipped':True,'reason':'训练任务运行中；需要在空闲时初始化 GPU 监控'})
-                        return
-                    with mutex:
-                        if key in monitor_starting:
-                            self.json({'skipped':True,'reason':'监控初始化中'})
-                            return
-                        monitor_starting.add(key)
-                    try:
-                        # A monitor bootstrap executes notebook code: never race
-                        # an environment restore or training launch in that session.
-                        with session_guard(s.name):
-                            self._session(s.name, s.endpoint)
-                            status = backend.status(s.name)
-                            if status and status.status.upper().startswith('BUSY'):
-                                raise CliError('会话已忙碌，监控初始化延后')
-                            backend.monitor_start(s.name)
-                        with mutex:
-                            monitor_bootstrapped.add(key)
-                        # First sample is asynchronous, no blocking wait.
-                        self.json({'skipped':True,'reason':'监控已初始化，正在等待第一份采样'})
-                    finally:
-                        with mutex:
-                            monitor_starting.discard(key)
+                        self.json({'skipped':True,'needs_bootstrap':True,
+                                   'reason':'监控尚未初始化或采样暂不可用'})
                     return
                 if path == '/api/monitor/health':
                     s = self._session(params.get('session'), params.get('endpoint'))
@@ -481,12 +467,14 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                 self.json({"error": "页面不存在"}, 404)
             except Exception as e:
                 self._bad(e)
+            finally:
+                if api_read_acquired:
+                    api_read_slots.release()
 
         def do_POST(self):
             if not self._checked():
                 return
-            if not secrets.compare_digest(self.headers.get("X-Colab-Token", ""), token):
-                self.json({"error": "安全令牌无效，请刷新页面"}, 403)
+            if not self._authenticated():
                 return
             path = urlparse(self.path).path
             try:
@@ -584,6 +572,33 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                     self.json({"ok": True, "message": "上传成功"})
                     return
                 data = self._json_body()
+                if path == '/api/monitor/start':
+                    s = self._session(data.get('session'), data.get('endpoint'))
+                    key = (s.name, s.endpoint)
+                    status = backend.status(s.name)
+                    if status and status.status.upper().startswith('BUSY'):
+                        self.json({'skipped':True,'reason':'训练任务运行中；需要在空闲时初始化 GPU 监控'})
+                        return
+                    with mutex:
+                        if key in monitor_starting:
+                            self.json({'skipped':True,'reason':'监控初始化中'})
+                            return
+                        monitor_starting.add(key)
+                    try:
+                        # A monitor bootstrap executes notebook code: never race
+                        # an environment restore or training launch in that session.
+                        with session_guard(s.name):
+                            self._session(s.name, s.endpoint)
+                            status = backend.status(s.name)
+                            if status and status.status.upper().startswith('BUSY'):
+                                raise CliError('会话已忙碌，监控初始化延后')
+                            backend.monitor_start(s.name)
+                        # First sample is asynchronous, no blocking wait.
+                        self.json({'skipped':True,'reason':'监控已初始化，正在等待第一份采样'})
+                    finally:
+                        with mutex:
+                            monitor_starting.discard(key)
+                    return
                 if path == '/api/jobs/start':
                     operation = data.get('operation')
                     if operation not in LONG_ACTIONS or not isinstance(data.get('payload'), dict):

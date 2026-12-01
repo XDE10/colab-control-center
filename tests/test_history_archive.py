@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -31,6 +31,10 @@ def _populate(store):
         t = _when(day)
         store.record(sampled_at=t,usage=Usage(amount),sessions=[_session()])
         store.record(sampled_at=t+120,usage=Usage(amount-.5),sessions=[_session()])
+
+
+def _get(url, timeout=2):
+    return urlopen(Request(url, headers={'X-Colab-Token':'csrf'}), timeout=timeout)
 
 
 def test_month_and_year_aggregation_deduplicates_vm(tmp_path,monkeypatch):
@@ -81,9 +85,9 @@ def test_history_api_new_and_old_contract(tmp_path,monkeypatch):
     t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
     try:
         u=f'http://127.0.0.1:{srv.server_port}/api/history'
-        with urlopen(u+'?period=month&year=2026&size=2',timeout=2) as r:x=json.load(r)
+        with _get(u+'?period=month&year=2026&size=2') as r:x=json.load(r)
         assert x['period']=='month' and x['total']==2
-        with urlopen(u+'?days=3',timeout=2) as r:x=json.load(r)
+        with _get(u+'?days=3') as r:x=json.load(r)
         assert len(x['days'])==3
     finally:
         srv.shutdown();srv.server_close();t.join(2)
@@ -169,7 +173,7 @@ def test_backup_thread_does_not_block_samples_and_api_status(tmp_path, monkeypat
         # The ongoing upload must not acquire the SQLite recording lock.
         assert store.record(sampled_at=_when('2026-11-06'),usage=Usage(100),sessions=[])
         assert time.monotonic()-t0<1.5
-        with urlopen(f'http://127.0.0.1:{srv.server_port}/api/history/backup-status',timeout=1) as r:
+        with _get(f'http://127.0.0.1:{srv.server_port}/api/history/backup-status',timeout=1) as r:
             status=json.load(r)
         assert status['running'] is True and status['supported'] is True
     finally:

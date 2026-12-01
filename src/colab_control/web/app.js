@@ -7,6 +7,7 @@ const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const html = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
 const icon = (id) => `<svg class="ico" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 const csrf = $('meta[name="colab-token"]').content;
+const authenticatedHeaders = (headers = {}) => ({...headers, 'X-Colab-Token': csrf});
 const state = {
   page: 'overview', demo: false, busy: false, remoteActionInFlight: false, refreshInFlight: false, metricsInFlight: false,
   sessions: [], usage: null, selected: '', endpoint: '', metrics: null, metricsAt: 0, metricsInfo: '', errors: {},
@@ -119,8 +120,7 @@ function confirmSheet(title, message, dangerous=false) {
   });
 }
 async function api(path, opts = {}) {
-  const headers = {...opts.headers};
-  if (opts.method === 'POST') headers['X-Colab-Token'] = csrf;
+  const headers = authenticatedHeaders(opts.headers);
   if (opts.json !== undefined) {
     headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(opts.json);
@@ -396,6 +396,9 @@ async function probe() {
   state.metricsInFlight = true; const before = identity();
   try {
     const out = await api('/api/metrics?' + params());
+    if (before === identity() && out.needs_bootstrap && !state.demo) {
+      await api('/api/monitor/start', {method:'POST', json:sessionData(state.selected)});
+    }
     if (before === identity() && out.metrics && !out.skipped) {
       state.metrics = out.metrics;
       state.metricsAt = Number(out.sampled_at) * 1000 || Date.now();
@@ -760,7 +763,7 @@ function deleteFile(name) {
 async function downloadFile(name) {
   if (state.demo) {alertToast('演示模式不能下载文件'); return;}
   const url = '/api/files/download?' + params({path:state.filePath.replace(/\/$/,'')+'/'+name});
-  const r = await fetch(url, {cache:'no-store'});
+  const r = await fetch(url, {headers:authenticatedHeaders(), cache:'no-store'});
   if (!r.ok) throw new Error((await r.json()).error || '下载失败');
   const blob = await r.blob(), href = URL.createObjectURL(blob), a = document.createElement('a');
   a.href=href; a.download=name; document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(href),30000);
@@ -1091,7 +1094,7 @@ async function saveToBrowser(item){
   if(item.isDir)throw new Error('暂不支持在浏览器中下载文件夹');
   if(state.demo)throw new Error('演示模式不能下载文件');
   const url=item.side==='remote' ? '/api/files/download?'+params({path:item.dir+'/'+item.name}) : '/api/local/download?'+new URLSearchParams({directory:item.dir,name:item.name});
-  const res=await fetch(url,{cache:'no-store'});
+  const res=await fetch(url,{headers:authenticatedHeaders(),cache:'no-store'});
   if(!res.ok)throw new Error((await res.json()).error||'下载失败');
   const blob=await res.blob(),urlBlob=URL.createObjectURL(blob),a=document.createElement('a');
   a.href=urlBlob;a.download=item.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(urlBlob),30000);
