@@ -58,7 +58,8 @@ def post(url, path, payload):
 
 
 def get(url,path):
-    with urlopen(url+path,timeout=3) as response:return json.load(response)
+    request=Request(url+path,headers={'X-Colab-Token':'csrf'})
+    with urlopen(request,timeout=3) as response:return json.load(response)
 
 
 def test_detached_restore_survives_original_http_request_and_remains_observable(service):

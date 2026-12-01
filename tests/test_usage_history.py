@@ -4,7 +4,7 @@ import json
 import os
 import stat
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import threading
@@ -133,7 +133,9 @@ def test_history_api_reads_without_new_live_cli_calls(tmp_path,monkeypatch):
     srv=ThreadingHTTPServer(('127.0.0.1',0),build_handler(ForbiddenBackend(),'csrf',history=store))
     thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
     try:
-        with urlopen(f'http://127.0.0.1:{srv.server_port}/api/history?days=30',timeout=2) as r:
+        request=Request(f'http://127.0.0.1:{srv.server_port}/api/history?days=30',
+                        headers={'X-Colab-Token':'csrf'})
+        with urlopen(request,timeout=2) as r:
             x=json.load(r)
         assert x['days'][0]['date']=='2026-11-06' and x['sample_interval_seconds']==120
     finally:

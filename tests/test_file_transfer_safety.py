@@ -145,10 +145,12 @@ def test_restore_does_not_block_local_ops_or_another_session(projects):
         assert (projects/'alpha'/'created').is_dir()
         assert post('/api/sessions/stop',{'session':'s2','endpoint':'endpoint-2'})['ok']
         assert b.stops == ['s2']
-        with urlopen(root+'/api/metrics?session=s1&endpoint=endpoint-1',timeout=2) as response:
+        metrics_request=Request(root+'/api/metrics?session=s1&endpoint=endpoint-1',headers={'X-Colab-Token':'csrf'})
+        with urlopen(metrics_request,timeout=2) as response:
             metrics=json.loads(response.read())
         assert metrics['metrics']['gpu_percent'] == 35
-        with urlopen(root+'/api/overview',timeout=2) as response:
+        overview_request=Request(root+'/api/overview',headers={'X-Colab-Token':'csrf'})
+        with urlopen(overview_request,timeout=2) as response:
             overview=json.loads(response.read())
         assert len(overview['sessions']) == 2
         # Same-session conflicting mutations must fail quickly, never queue.

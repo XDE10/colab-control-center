@@ -29,7 +29,9 @@ def test_settings_restored_across_browser_ports(tmp_path, monkeypatch):
         srv=ThreadingHTTPServer(('127.0.0.1',0),build_handler(DemoBackend(),'test',demo=True))
         t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
         try:
-            with urllib.request.urlopen(f'http://127.0.0.1:{srv.server_port}/api/bootstrap',timeout=3) as r:
+            request=urllib.request.Request(f'http://127.0.0.1:{srv.server_port}/api/bootstrap',
+                                           headers={'X-Colab-Token':'test'})
+            with urllib.request.urlopen(request,timeout=3) as r:
                 result=json.loads(r.read())
             assert result['saved_settings']['driveMode']=='custom'
         finally:
