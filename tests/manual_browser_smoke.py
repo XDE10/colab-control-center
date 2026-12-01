@@ -3,6 +3,7 @@
 PYTHONPATH=src python tests/manual_browser_smoke.py
 """
 import json
+import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -33,7 +34,7 @@ mock_js=r'''(() => {
 })();'''
 
 with sync_playwright() as p:
-    browser=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+    browser=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_EXECUTABLE','/usr/bin/chromium'),args=['--no-sandbox'])
     page=browser.new_page(viewport={'width':1440,'height':900})
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     page.set_content(page_html,wait_until='domcontentloaded')
