@@ -13,6 +13,7 @@ from colab_control.models import Session, Usage
 from colab_control.usage_history import DailyUsageHistory
 from colab_control.history_backup import HistoryBackup, REMOTE_ROOT
 from colab_control.server import build_handler
+from auth_helpers import auth_headers, pair_server
 from colab_control.preferences import save
 
 
@@ -34,7 +35,7 @@ def _populate(store):
 
 
 def _get(url, timeout=2):
-    return urlopen(Request(url, headers={'X-Colab-Token':'csrf'}), timeout=timeout)
+    return urlopen(Request(url, headers=auth_headers(url)), timeout=timeout)
 
 
 def test_month_and_year_aggregation_deduplicates_vm(tmp_path,monkeypatch):
@@ -84,7 +85,9 @@ def test_history_api_new_and_old_contract(tmp_path,monkeypatch):
     srv=ThreadingHTTPServer(('127.0.0.1',0),build_handler(NoLiveCLI(),'csrf',history=store))
     t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
     try:
-        u=f'http://127.0.0.1:{srv.server_port}/api/history'
+        root=f'http://127.0.0.1:{srv.server_port}'
+        pair_server(root,'csrf')
+        u=root+'/api/history'
         with _get(u+'?period=month&year=2026&size=2') as r:x=json.load(r)
         assert x['period']=='month' and x['total']==2
         with _get(u+'?days=3') as r:x=json.load(r)
@@ -167,6 +170,7 @@ def test_backup_thread_does_not_block_samples_and_api_status(tmp_path, monkeypat
     srv=ThreadingHTTPServer(('127.0.0.1',0),build_handler(object(),'csrf',history=store,backup=backup))
     srvthread=threading.Thread(target=srv.serve_forever,daemon=True);srvthread.start()
     try:
+        pair_server(f'http://127.0.0.1:{srv.server_port}','csrf')
         t0=time.monotonic()
         assert backup.maybe_start(now=_when('2026-11-06'))
         assert entered.wait(1)

@@ -13,7 +13,7 @@ root=Path(__file__).resolve().parents[1]
 web=root/'src/colab_control/web'
 out=root/'.test-output'/'previews'
 out.mkdir(parents=True,exist_ok=True)
-html=(web/'index.html').read_text().replace('__COLAB_TOKEN__','offline-scroll-regression')
+html=(web/'index.html').read_text()
 html=re.sub(r'<script[^>]+src="/[^>]+></script>', '', html)
 html=re.sub(r'<link[^>]+href="/app.css"[^>]*>', '', html)
 mock=(root/'tests/fixtures/offline_api_mock.js').read_text()

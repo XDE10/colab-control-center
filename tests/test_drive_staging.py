@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import io
 import pytest
+from auth_helpers import auth_headers, pair_server
 
 from colab_control import workspace, transfer_jobs as tj
 
@@ -133,8 +134,10 @@ def test_browser_stream_endpoint_is_not_staged_to_wsl(monkeypatch, tmp_path):
     service=ThreadingHTTPServer(('127.0.0.1',0),server_module.build_handler(DemoBackend(),'csrf',demo=False))
     thread=threading.Thread(target=service.serve_forever,daemon=True);thread.start()
     try:
-        uri=f'http://127.0.0.1:{service.server_port}/api/drive/stream?drive_mode=custom&name=sample.bin&relative=folder%2Fsample.bin&job_id={"b"*32}'
-        req=urllib.request.Request(uri,data=b'files123',method='POST',headers={'X-Colab-Token':'csrf','Content-Type':'application/octet-stream'})
+        root=f'http://127.0.0.1:{service.server_port}'
+        pair_server(root,'csrf')
+        uri=root+f'/api/drive/stream?drive_mode=custom&name=sample.bin&relative=folder%2Fsample.bin&job_id={"b"*32}'
+        req=urllib.request.Request(uri,data=b'files123',method='POST',headers=auth_headers(root,{'Content-Type':'application/octet-stream'}))
         with urllib.request.urlopen(req,timeout=3) as response:
             data=json.loads(response.read())
         assert data['ok'] is True and data['resumable'] is False

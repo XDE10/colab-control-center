@@ -1,15 +1,18 @@
 """Localhost-only HTTP frontend. Uses first-party colab CLI, not a second auth path.
 
-No CDN or network dependency. API requests require a per-process CSRF token.
-Bind only loopback; do not expose to a LAN or tunnel without authentication.
+No CDN or network dependency. A one-time local pairing capability establishes an
+HttpOnly browser session; mutations additionally require a per-process CSRF token.
+Bind only loopback; do not expose to a LAN or tunnel.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
+from http.cookies import CookieError, SimpleCookie
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from html import escape
 import json
 import mimetypes
 import os
@@ -47,6 +50,38 @@ MAX_CONCURRENT_API_READS = 8
 SESSION_PATTERN = re.compile(r"^[\w.\-]{1,64}$", re.ASCII)
 SAFE_FILE = re.compile(r'^[^/\\\x00-\x1f\x7f-\x9f";]+$')
 SAFE_DOWNLOAD_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,16}\Z")
+AUTH_COOKIE = "colab-control-session"
+CLIENT_HEADER = "X-Colab-Client"
+CSRF_HEADER = "X-Colab-CSRF"
+
+
+@dataclass
+class LocalAuth:
+    """One-time pairing state and independent browser-session credentials."""
+
+    pairing_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    session_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    client_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    csrf_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    paired: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+
+    def pair(self, candidate: object) -> bool:
+        if not isinstance(candidate, str):
+            return False
+        with self._lock:
+            if self.paired or not secrets.compare_digest(candidate, self.pairing_token):
+                return False
+            self.paired = True
+            # The bootstrap capability cannot be replayed after a session exists.
+            self.pairing_token = ""
+            return True
+
+    def accepts_session(self, session_candidate: str, client_candidate: str) -> bool:
+        with self._lock:
+            return (self.paired
+                    and secrets.compare_digest(session_candidate, self.session_token)
+                    and secrets.compare_digest(client_candidate, self.client_token))
 
 
 def validate_session_name(name: object) -> str:
@@ -71,7 +106,8 @@ def _download_content_disposition(name: str) -> str:
     return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(name, safe="")}'
 
 
-def build_handler(backend: ColabBackend, token: str, demo: bool = False, history: DailyUsageHistory | None = None, backup: HistoryBackup | None = None, origins: SessionOrigins | None = None):
+def build_handler(backend: ColabBackend, auth: LocalAuth | str, demo: bool = False, history: DailyUsageHistory | None = None, backup: HistoryBackup | None = None, origins: SessionOrigins | None = None):
+    auth = auth if isinstance(auth, LocalAuth) else LocalAuth(pairing_token=auth)
     # Protect only tiny monitor bookkeeping; never hold it during remote calls.
     mutex = threading.RLock()
     allocation_lock = threading.Lock()
@@ -224,8 +260,9 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
             self.end_headers()
             self.wfile.write(body)
 
-        def json(self, data, code: int = 200):
-            self._send(code, json.dumps(data, ensure_ascii=False, default=str).encode(), "application/json; charset=utf-8")
+        def json(self, data, code: int = 200, *, headers: dict | None = None):
+            self._send(code, json.dumps(data, ensure_ascii=False, default=str).encode(),
+                       "application/json; charset=utf-8", headers=headers)
 
         def _bad(self, exc: Exception):
             code = 409 if isinstance(exc, FileConflict) else (400 if isinstance(exc, (ValueError, CliError)) else 500)
@@ -251,9 +288,25 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                     return False
             return True
 
+        def _session_cookie(self) -> str:
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get("Cookie", ""))
+            except CookieError:
+                return ""
+            value = cookie.get(AUTH_COOKIE)
+            return value.value if value is not None else ""
+
         def _authenticated(self) -> bool:
-            if not secrets.compare_digest(self.headers.get("X-Colab-Token", ""), token):
-                self.json({"error": "安全令牌无效，请刷新页面"}, 403)
+            if not auth.accepts_session(
+                    self._session_cookie(), self.headers.get(CLIENT_HEADER, "")):
+                self.json({"error": "本地客户端尚未配对，请使用终端中显示的一次性地址"}, 403)
+                return False
+            return True
+
+        def _csrf_checked(self) -> bool:
+            if not secrets.compare_digest(self.headers.get(CSRF_HEADER, ""), auth.csrf_token):
+                self.json({"error": "请求令牌无效，请刷新页面"}, 403)
                 return False
             return True
 
@@ -309,8 +362,6 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         else path[1:]
                     )
                     buf = (WEB_DIR / filename).read_bytes()
-                    if filename == "index.html":
-                        buf = buf.replace(b"__COLAB_TOKEN__", token.encode())
                     typ = {"index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript", "i18n.js": "text/javascript", "appearance.js": "text/javascript", "colab-logo.svg": "image/svg+xml"}[filename]
                     self._send(200, buf, typ + "; charset=utf-8")
                     return
@@ -325,6 +376,9 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
                         return
                     typ = "font/woff2" if filename.endswith(".woff2") else "font/otf"
                     self._send(200, local.read_bytes(), typ)
+                    return
+                if path == "/api/auth/session":
+                    self.json({"ok": True})
                     return
                 if path == '/api/jobs':
                     job_id = params.get('id')
@@ -494,9 +548,23 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
         def do_POST(self):
             if not self._checked():
                 return
-            if not self._authenticated():
-                return
             path = urlparse(self.path).path
+            if path == "/api/auth/pair":
+                try:
+                    data = self._json_body()
+                    if not auth.pair(data.get("pairing_token")):
+                        self.json({"error": "配对地址无效或已使用"}, 403)
+                        return
+                    self.json({"ok": True, "client_token": auth.client_token,
+                               "csrf_token": auth.csrf_token}, headers={
+                        "Set-Cookie": (f"{AUTH_COOKIE}={auth.session_token}; Path=/; "
+                                       "HttpOnly; SameSite=Strict")
+                    })
+                except Exception as exc:
+                    self._bad(exc)
+                return
+            if not self._authenticated() or not self._csrf_checked():
+                return
             try:
                 if path != "/api/font/install":
                     self._write_safe({})
@@ -779,21 +847,32 @@ def build_handler(backend: ColabBackend, token: str, demo: bool = False, history
 
 def serve(*, demo: bool = False, port: int = 0, open_browser: bool = True):
     backend = DemoBackend() if demo else ColabBackend()
-    token = secrets.token_urlsafe(32)
+    auth = LocalAuth()
     history = None if demo else DailyUsageHistory()
     backup = HistoryBackup(history.path) if history else None
     sampler = HistorySampler(history, backend, backup=backup) if history else None
-    handler = build_handler(backend, token, demo=demo, history=history, backup=backup)
+    handler = build_handler(backend, auth, demo=demo, history=history, backup=backup)
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
     url = f"http://127.0.0.1:{server.server_port}/"
+    pairing_url = url + "#pair=" + quote(auth.pairing_token, safe="")
     print("\n  Colab Control Center  v" + __version__)
-    print("  " + url)
+    print("  一次性配对地址（请勿分享）：")
+    print("  " + pairing_url)
     print("  仅监听本机。按 Ctrl+C 停止服务。\n")
     if sampler:
         sampler.start()
+    launcher = None
     if open_browser:
-        webbrowser.open(url)
+        # Keep the capability out of a browser process command line. The file
+        # and its parent directory are readable only by the launching OS user.
+        launcher = tempfile.TemporaryDirectory(prefix="colab-control-pair-")
+        launch_path = Path(launcher.name) / "open.html"
+        launch_path.write_text(
+            '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" '
+            f'content="0;url={escape(pairing_url, quote=True)}">', encoding="utf-8")
+        os.chmod(launch_path, 0o600)
+        webbrowser.open(launch_path.as_uri())
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
@@ -802,3 +881,5 @@ def serve(*, demo: bool = False, port: int = 0, open_browser: bool = True):
         if sampler:
             sampler.stop()
         server.server_close()
+        if launcher:
+            launcher.cleanup()

@@ -1,12 +1,13 @@
 (() => {
-const vars={};
+const vars={'colab-control-auth':JSON.stringify({clientToken:'offline-client',csrf:'offline-csrf'})};
 Object.defineProperty(window,'localStorage',{configurable:true,value:{getItem(k){return vars[k]||null;},setItem(k,v){vars[k]=String(v)},removeItem(k){delete vars[k]}}});
 window.fetch=async function(request) {
   const url=new URL(String(request),'http://demo.invalid');
   const p=url.pathname, q=url.searchParams;
   let data={};
   const now=Date.now()/1000;
-  if(p==='/api/bootstrap')data={demo:true,version:'0.4.8',font_installed:true,cli_available:true,wsl_project:'/home/demo/projects/my-ai-project'};
+  if(p==='/api/auth/session')data={ok:true};
+  else if(p==='/api/bootstrap')data={demo:true,version:'0.4.8',font_installed:true,cli_available:true,wsl_project:'/home/demo/projects/my-ai-project'};
   else if(p==='/api/overview')data={sessions:[
       {name:'research-g4',endpoint:'demo-g4',hardware:'G4',shape:'Standard',variant:'GPU',status:'IDLE',manageable:true},
       {name:'data-t4',endpoint:'demo-t4',hardware:'T4',shape:'Standard',variant:'GPU',status:'IDLE',manageable:true}],

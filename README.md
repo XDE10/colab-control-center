@@ -42,7 +42,7 @@ colab-monitor --demo
 colab-monitor
 ```
 
-启动后在终端查看本机地址。关闭网页不会停止 Colab 会话；停止本地控制台请在启动它的终端按 `Ctrl+C`。更多功能边界及当前改动见[变更记录](CHANGELOG.md)。
+启动后使用终端显示的一次性本机配对地址（请勿分享）；它会建立 HttpOnly 浏览器会话与精确来源客户端凭据。关闭网页不会停止 Colab 会话；停止本地控制台请在启动它的终端按 `Ctrl+C`。更多功能边界及当前改动见[变更记录](CHANGELOG.md)。
 
 ### 测试与复现
 
@@ -109,7 +109,7 @@ colab-monitor --demo
 colab-monitor
 ```
 
-Open the local address printed in the terminal. Closing the browser does not stop Colab sessions; stop the local dashboard with `Ctrl+C` in its terminal. See the [changelog](CHANGELOG.md) for recent changes and feature notes.
+Open the one-time pairing address printed in the terminal. It is scoped to the launching OS user and is exchanged for an HttpOnly browser session plus an exact-origin client proof, so do not share it. Closing the browser does not stop Colab sessions; stop the local dashboard with `Ctrl+C` in its terminal. See the [changelog](CHANGELOG.md) for recent changes and feature notes.
 
 ### Tests and reproducibility
 

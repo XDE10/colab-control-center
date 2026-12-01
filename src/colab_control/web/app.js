@@ -6,8 +6,8 @@ const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const html = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
 const icon = (id) => `<svg class="ico" aria-hidden="true"><use href="#i-${id}"/></svg>`;
-const csrf = $('meta[name="colab-token"]').content;
-const authenticatedHeaders = (headers = {}) => ({...headers, 'X-Colab-Token': csrf});
+let clientToken = '', csrf = '';
+const authenticatedHeaders = (headers = {}) => ({...headers, 'X-Colab-Client': clientToken, 'X-Colab-CSRF': csrf});
 const state = {
   page: 'overview', demo: false, busy: false, remoteActionInFlight: false, refreshInFlight: false, metricsInFlight: false,
   sessions: [], usage: null, selected: '', endpoint: '', metrics: null, metricsAt: 0, metricsInfo: '', errors: {},
@@ -132,6 +132,35 @@ async function api(path, opts = {}) {
     throw e;
   }
   return res.json();
+}
+async function establishSession() {
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const pairingToken = fragment.get('pair');
+  let res, data;
+  if (pairingToken) {
+    // Fragments are not sent in HTTP requests; erase the one-time capability
+    // before exchanging it so it is not retained in browser history.
+    history.replaceState(null, '', location.pathname + location.search);
+    res = await fetch('/api/auth/pair', {
+      method:'POST', headers:{'Content-Type':'application/json'}, cache:'no-store',
+      body:JSON.stringify({pairing_token:pairingToken}),
+    });
+    data = await res.json().catch(() => ({error:`HTTP ${res.status}`}));
+    if (!res.ok || !data.client_token || !data.csrf_token) {
+      throw new Error(data.error || '本地客户端配对失败');
+    }
+    clientToken = data.client_token; csrf = data.csrf_token;
+    localStorage.setItem('colab-control-auth', JSON.stringify({clientToken, csrf}));
+  } else {
+    try {
+      const saved = JSON.parse(localStorage.getItem('colab-control-auth') || '{}');
+      clientToken = saved.clientToken || ''; csrf = saved.csrf || '';
+    } catch {}
+    if (!clientToken || !csrf) throw new Error('请使用终端中显示的一次性配对地址');
+    res = await fetch('/api/auth/session', {headers:authenticatedHeaders(), cache:'no-store'});
+    data = await res.json().catch(() => ({error:`HTTP ${res.status}`}));
+    if (!res.ok) throw new Error(data.error || '本地客户端配对失败');
+  }
 }
 function go(page) {
   closeFileMenu();
@@ -790,7 +819,8 @@ function binaryUpload(file,target,overwrite=false,onProgress=()=>{},directory=nu
     if(overwrite)query.set('overwrite','yes');
     const xhr=new XMLHttpRequest();
     xhr.open('POST',(isLocal?'/api/local/upload':'/api/files/upload')+'?'+query);
-    xhr.setRequestHeader('X-Colab-Token',csrf);
+    xhr.setRequestHeader('X-Colab-Client',clientToken);
+    xhr.setRequestHeader('X-Colab-CSRF',csrf);
     xhr.setRequestHeader('Content-Type','application/octet-stream');
     xhr.upload.onprogress=e=>{if(e.lengthComputable)onProgress(e.loaded/e.total);};
     xhr.upload.onload=()=>onProgress(1);
@@ -1041,7 +1071,8 @@ async function directBrowserDrive(files){
         const x=new XMLHttpRequest();
         const q=new URLSearchParams({drive_mode:'custom',name:file.name,relative:file.webkitRelativePath||file.name,job_id:jid});
         x.open('POST','/api/drive/stream?'+q);
-        x.setRequestHeader('X-Colab-Token',csrf);
+        x.setRequestHeader('X-Colab-Client',clientToken);
+        x.setRequestHeader('X-Colab-CSRF',csrf);
         x.setRequestHeader('Content-Type','application/octet-stream');
         x.upload.onprogress=e=>{
           if(e.lengthComputable){$('.job-fill',progress).style.width=`${100*(i+e.loaded/e.total)/files.length}%`;
@@ -1291,6 +1322,7 @@ $('#mobile-menu').addEventListener('click',()=>$('.sidebar').classList.toggle('o
   }catch{}
   applyTheme(state.settings.theme); applyLanguage(state.settings.language);
   try {
+    await establishSession();
     const config=await api('/api/bootstrap');if(config.version)$('.side-version').textContent='v'+config.version;state.demo=!!config.demo;state.fontInstalled=!!config.font_installed;state.initialProject=config.wsl_project||'';
     if(config.saved_settings && Object.keys(config.saved_settings).length){
       Object.assign(state.settings,config.saved_settings);
