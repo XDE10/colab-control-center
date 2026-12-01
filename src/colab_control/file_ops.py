@@ -18,7 +18,9 @@ from .models import normalize_remote_path
 from .workspace import local_path, project_root
 
 MAX_LOCAL_RELAY_BYTES = 128 * 1024 * 1024
-SAFE_ENTRY = re.compile(r'^[^/\\\x00]+$')
+# These names cross filesystem, CLI, and HTTP boundaries; reject controls and
+# header-parameter delimiters instead of trying to reinterpret them later.
+SAFE_ENTRY = re.compile(r'^[^/\\\x00-\x1f\x7f-\x9f";]+$')
 
 
 class FileConflict(Exception):

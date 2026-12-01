@@ -4,7 +4,9 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from colab_control.backend import DemoBackend
-from colab_control.server import build_handler, validate_session_name, validate_remote_file
+from colab_control.file_ops import entry_name
+from colab_control.server import (build_handler, _download_content_disposition,
+                                  validate_session_name, validate_remote_file)
 import pytest
 
 
@@ -15,6 +17,27 @@ def test_validate_paths_and_names():
         with pytest.raises(ValueError): validate_remote_file(x)
     for x in ('a/b', '', '中文 空格', '../anything'):
         with pytest.raises(ValueError): validate_session_name(x)
+
+
+def test_download_names_reject_header_metacharacters():
+    unsafe = [f'report{chr(codepoint)}.txt' for codepoint in (
+        *range(32), *range(127, 160)
+    )] + ['report".txt', 'report;.txt']
+    for name in unsafe:
+        with pytest.raises(ValueError):
+            entry_name(name)
+        with pytest.raises(ValueError):
+            validate_remote_file('/content/' + name)
+
+
+def test_download_header_encodes_name_and_allowlists_fallback():
+    header = _download_content_disposition('模型 final.pt')
+    assert header == ('attachment; filename="download.pt"; '
+                      "filename*=UTF-8''%E6%A8%A1%E5%9E%8B%20final.pt")
+    injected = _download_content_disposition('report\r\nX-Injected: yes.txt')
+    assert '\r' not in injected and '\n' not in injected
+    assert 'filename="download.txt"' in injected
+    assert '%0D%0A' in injected
 
 
 @pytest.fixture
